@@ -254,7 +254,16 @@ The result of a local build is in `/tmp/ip2366-build`, set `OUT` to change it. T
 
 ## Credits
 
-- [TobiasPSP/ip2366_displayboard](https://github.com/TobiasPSP/ip2366_displayboard): the original source code this firmware is based on, and the board documentation at [done.land](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/boards/displayboard/)
+### A big thank you to Tobias!
+
+This project exists thanks to **Tobias** ([TobiasPSP](https://github.com/TobiasPSP)) and the [done.land](https://done.land) site: the [original source code](https://github.com/TobiasPSP/ip2366_displayboard) this firmware is based on comes from Tobias, and the site describes these boards in detail:
+
+- [IP2366 Power Management IC](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/): the chip and its configuration
+- [IP2366 Display Board](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/boards/displayboard/): this display board
+- [Programmable Charger](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/boards/displayboard/programmablecharger/): a charger built with it
+
+### Also used
+
 - [Exo 2](https://fonts.google.com/specimen/Exo+2) font, SIL Open Font License 1.1
 - PY32F0xx HAL and CMSIS libraries, under their own licenses
 

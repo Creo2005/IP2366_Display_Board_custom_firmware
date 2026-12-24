@@ -254,7 +254,16 @@ GitHub Actions проганяє тести й збирає прошивку пі
 
 ## Подяки
 
-- [TobiasPSP/ip2366_displayboard](https://github.com/TobiasPSP/ip2366_displayboard): початковий код, на якому побудовано прошивку, і опис плати на [done.land](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/boards/displayboard/)
+### Велика подяка Тобіасу!
+
+Цей проєкт існує завдяки **Тобіасу** ([TobiasPSP](https://github.com/TobiasPSP)) і сайту [done.land](https://done.land). Там докладно описано ці плати, а на GitHub викладено [початковий код](https://github.com/TobiasPSP/ip2366_displayboard), на якому побудовано цю прошивку:
+
+- [IP2366 Power Management IC](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/): мікросхема та її налаштування
+- [IP2366 Display Board](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/boards/displayboard/): ця плата дисплея
+- [Programmable Charger](https://done.land/components/power/powersupplies/battery/chargers/charge-discharge/ip2366/boards/displayboard/programmablecharger/): зарядний пристрій на її основі
+
+### Також використано
+
 - Шрифт [Exo 2](https://fonts.google.com/specimen/Exo+2), SIL Open Font License 1.1
 - Бібліотеки PY32F0xx HAL і CMSIS, за їхніми власними ліцензіями
 
