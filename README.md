@@ -21,7 +21,7 @@ Alternative firmware for the 1.47" display board (PUYA PY32F030K28) that sits on
 - Settings and the charge counter survive a power loss
 - The screen turns off by timer in every state. It wakes on a button, a connected charger or device, or a fault
 - Fault screen: input overvoltage, output overload, short circuit, charge timeout, overheating
-- Optional Wi-Fi with an ESP-12F module: Home Assistant sensors and settings, display firmware updates over the air
+- Wi-Fi through an ESP-12F module: flashing and updates over the air, sensors and settings in Home Assistant
 
 ## Status
 
@@ -66,23 +66,57 @@ Settings of the factory firmware are not carried over. After the first flash the
 
 ### Over the air, with an ESP-12F
 
-If the ESP-12F is wired correctly, no programmer is needed, not even for the first flash. The ESP writes to the PY32 over its SWD pins, so it works no matter which firmware is on the display board.
+The ESP-12F writes to the PY32 over its SWD pins, so no programmer is needed, not even for the first flash, and it does not matter which firmware is on the display board. It stays in the device: later it sends data to Home Assistant and installs updates.
 
-1. Load the ESPHome configuration into the ESP-12F **before** soldering it in: see [Wi-Fi](#wi-fi-optional). This first load needs a USB-TTL adapter or an ESP programming board like this one:
+**1. Load ESPHome into the ESP-12F, before soldering it in**
 
-   <img src="images/photo-esp-programmer.jpg" width="420" alt="ESP-12F in a programming board">
+Take [`esphome/ip2366-powerbank.yaml`](esphome/ip2366-powerbank.yaml) and fill in `secrets.yaml` (see [`secrets.example.yaml`](esphome/secrets.example.yaml)). This first load needs a USB-TTL adapter or an ESP programming board like this one:
 
-2. Solder the module to the display board and check that it is online in Home Assistant.
-3. If your battery is not 4S LiFePO4, disconnect the charger and keep it disconnected until step 6 is done.
-4. Turn on `Display update mode` in Home Assistant. It turns off by itself after 15 minutes.
-5. On a PC with Python, save the factory firmware, then write the new one:
-   ```
-   python ota/puya_ota.py --host ESP_ADDRESS backup factory.bin
-   python ota/puya_ota.py --host ESP_ADDRESS flash firmware/firmware.bin
-   ```
-6. Set **Cells**, **Full voltage** and **Charge current** with the buttons.
+<img src="images/photo-esp-programmer.jpg" width="420" alt="ESP-12F in a programming board">
 
-Later updates can be done from the Home Assistant page: [`ha/README.md`](ha/README.md). They keep your settings. If an update is interrupted, start it again: the ESP does not depend on the display firmware.
+**2. Solder the ESP-12F to the display board**
+
+Disconnect the battery and USB-C first.
+
+![ESP-12F wiring](images/wiring-esp-en.jpg)
+
+| ESP-12F | Display board |
+|---|---|
+| TX | `RXD` |
+| RX | `TXD` |
+| IO5 | `CLK` |
+| IO4 | `DIO` |
+| VCC | `3.3V` |
+| GND | `GND` |
+| EN | 10 kΩ to 3.3 V |
+| IO15 | GND |
+
+Add a 10–47 µF capacitor between VCC and GND close to the module. Insulate the module with Kapton tape and keep the antenna clear of the board if you can.
+
+How it looks when done (the violet wire is reserved for switching the ESP off later, this firmware does not use it):
+
+![ESP-12F soldered to the display board](images/photo-esp.jpg)
+
+**3. Check the connection**
+
+If your battery is not 4S LiFePO4, do not connect a charger until step 5 is done. Power the device up, add the ESP to Home Assistant and make sure it is online.
+
+**4. Write the firmware**
+
+Turn on `Display update mode` in Home Assistant. It turns off by itself after 15 minutes. On a PC with Python, save the factory firmware, then write the new one:
+
+```
+python ota/puya_ota.py --host ESP_ADDRESS backup factory.bin
+python ota/puya_ota.py --host ESP_ADDRESS flash firmware/firmware.bin
+```
+
+If the update is interrupted, start it again: the ESP does not depend on the display firmware.
+
+**5. Set your battery**
+
+Set **Cells**, **Full voltage** and **Charge current** with the buttons.
+
+Later updates can be done from the Home Assistant page: choose `firmware.bin` and press the update button. Install the integration and the card once: [`ha/README.md`](ha/README.md). Updates keep your settings.
 
 ### SWD programmer
 
@@ -136,38 +170,15 @@ This erases the whole chip, and the tool cannot save the factory firmware first.
 
 After the battery has been disconnected, the IP2366 may keep its output off until it sees a charger once. The screen then shows "Output off". Connect a charger for a few seconds.
 
-## Wi-Fi (optional)
+## Home Assistant
 
-One firmware works with and without the ESP module. Wired like this, the ESP can also [replace the factory firmware](#over-the-air-with-an-esp-12f) without a programmer.
+With the [ESP-12F soldered in](#over-the-air-with-an-esp-12f), Home Assistant shows the battery and USB-C data and changes the display board settings. The cell count and full voltage can be changed only with the buttons, not over Wi-Fi.
 
-![ESP-12F wiring](images/wiring-esp-en.jpg)
-
-| ESP-12F | Display board |
-|---|---|
-| TX | `RXD` |
-| RX | `TXD` |
-| IO5 | `CLK` |
-| IO4 | `DIO` |
-| VCC | `3.3V` |
-| GND | `GND` |
-| EN | 10 kΩ to 3.3 V |
-| IO15 | GND |
-
-Add a 10–47 µF capacitor between VCC and GND close to the module, and keep the antenna clear of the board if you can. Insulate the module with Kapton tape.
-
-How it looks when done (the violet wire is reserved for switching the ESP off later, this firmware does not use it):
-
-![ESP-12F soldered to the display board](images/photo-esp.jpg)
-
-The ESP runs ESPHome and is always on, which takes about 0.8 Ah per day from a 4S battery. Once it works, the display can be updated from Home Assistant: choose `firmware.bin` and press the update button. Settings are kept.
-
-The cell count and full voltage can be changed only with the buttons, not over Wi-Fi.
-
-1. Take [`esphome/ip2366-powerbank.yaml`](esphome/ip2366-powerbank.yaml) and fill in `secrets.yaml` (see [`secrets.example.yaml`](esphome/secrets.example.yaml)).
-2. Install it on the ESP-12F before soldering the module in, then add the device to Home Assistant.
-3. For updates from the Home Assistant page, install the integration and the card: [`ha/README.md`](ha/README.md).
+The ESP is always on, which takes about 0.8 Ah per day from a 4S battery.
 
 The names in the ESPHome config, the update card and the script messages are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
+
+If you flash the board with an SWD programmer, the same firmware works without the ESP, just without Wi-Fi.
 
 ## Wake-up without a charger (optional)
 
