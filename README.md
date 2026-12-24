@@ -227,7 +227,7 @@ With the [ESP-12F soldered in](#over-the-air-with-an-esp-12f), the device appear
 
 The cell count and full voltage are shown but can be changed only with the buttons, because a mistake there is dangerous. `Charging allowed` is not saved: after the display restarts, charging is allowed again.
 
-The ESP is always on, which takes about 0.8 Ah per day from a 4S battery.
+For now the ESP is always on, which takes about 0.8 Ah per day from a 4S battery. Planned, not in the firmware yet: to save the battery, the display board will switch the ESP off when nothing is connected, and on again during charging or when a device is connected.
 
 The entity names are in English. The update card, the script messages and the comments in the ESPHome config are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
 
