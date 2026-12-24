@@ -80,16 +80,38 @@ static void link_test(void)
   sim_rx("C,SET,3,60"); sim_rx("C,SET,4,4"); sim_rx("C,SET,18,0"); WAIT(1500); CHECK(safe() && sim_reg[3] == 60);
 }
 
+/* The ESP: on with a charger or a device, off 2 min after, S2 gives 10 min */
+static void wifi_test(void)
+{
+  int n;
+  charge(); WAIT(900000); CHECK(sim_esp); sim_rx("N,2,-61,0"); WAIT(500); CHECK(g_app.wifi == 2);
+  idle(); WAIT(110000); CHECK(sim_esp); sim_rx("N,2,-61,0"); WAIT(5000); CHECK(g_app.wifi == 2); WAIT(9000); CHECK(!sim_esp && g_app.wifi == 0);
+  n = sim_lines[0] + sim_lines[1]; sim_rx("N,2,-61,0"); sim_rx("C,CHG,0"); WAIT(60000); CHECK(sim_lines[0] + sim_lines[1] == n && g_app.wifi == 0 && (sim_reg[0] & 1));
+  /* S1, S3, the menu and the press that only lights the screen do not switch it on */
+  WAKE(); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_LONG); CHECK(!sim_esp);
+  n = sim_lines[1]; KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(sim_esp && sim_lines[1] > n); WAIT(590000); CHECK(sim_esp);
+  KEY(KEY_EVENT_S2_CLICK); WAIT(590000); CHECK(sim_esp); WAIT(15000); CHECK(!sim_esp);     /* pressed again: 10 min more */
+  /* a phone and a charger bring it back, also from the sleeping chip behind a dark screen */
+  discharge(); WAIT(2000); CHECK(sim_esp); idle(); WAIT(125000); CHECK(!sim_esp);
+  sim_int = false; sim_asleep = true; WAIT(700000); CHECK(!sim_esp && !sim_light); sim_int = true; sim_asleep = false; charge(); WAIT(2500); CHECK(sim_esp && safe());
+  /* a short charge does not cut the 10 min of S2 */
+  idle(); WAIT(1000); KEY(KEY_EVENT_S2_CLICK); charge(); WAIT(3000); idle(); WAIT(500000); CHECK(sim_esp); WAIT(110000); CHECK(!sim_esp);
+  /* the chip falls asleep with the charger still marked: off after 2 min */
+  charge(); WAIT(3000); CHECK(sim_esp); sim_asleep = true; WAIT(130000); CHECK(!sim_esp); sim_asleep = false;
+  idle(); WAIT(130000); CHECK(!sim_esp); sim_wakeable = false; charge(); WAIT(2000);
+}
+
 static void run(void)
 {
   if (getenv("BOOTWAKE")) {
     /* EN is connected (see main): awake and with real values already in the first picture */
     CHECK(sim_pulses == 1 && !sim_asleep && g_app.known && g_app.state == STATE_STANDBY && safe() && sim_ms < 2000); shot("8-boot-wake");
     printf("app: first picture after %u ms, pulses %d, asleep %d, known %d, state %d, safe %d, err %d\n", sim_ms, sim_pulses, sim_asleep, g_app.known, g_app.state, safe(), g_app.chip_err); WAIT(8000); CHECK(sim_pulses == 1 && g_app.state == STATE_STANDBY);
+    WAIT(580000); CHECK(sim_esp); WAIT(20000); CHECK(!sim_esp);     /* 10 min after a start */
     printf(bad ? "%d checks failed\n" : "app: wake at power-up passed\n", bad); exit(bad != 0);
   }
   /* chip silent after a battery cut: home with dashes, nothing made up */
-  WAIT(1500);
+  WAIT(1500); CHECK(sim_esp);
   CHECK(sim_light && g_app.screen == SCREEN_HOME && !g_app.known && g_app.state == STATE_ASLEEP);
   shot(name("8-asleep", 0)); g_app.s.language = 1; WAIT(1000); shot(name("8-asleep", 1)); g_app.s.language = 0; WAIT(1000);
   KEY(KEY_EVENT_S3_CLICK); CHECK(g_app.screen == SCREEN_DETAILS); shot("8-asleep-details"); KEY(KEY_EVENT_S1_CLICK); CHECK(g_app.screen == SCREEN_HOME);
@@ -162,7 +184,7 @@ static void run(void)
     sim_down[0] = true; WAIT(6000); sim_down[0] = false; CHECK(g_app.edit_value > was + 400); sim_down[0] = true; WAIT(30000); sim_down[0] = false; CHECK(g_app.edit_value == 2500); shot("h-capacity-max");
     sim_down[2] = true; WAIT(30000); sim_down[2] = false; CHECK(g_app.edit_value == 10); KEY(KEY_EVENT_S2_LONG); CHECK(menu_get(&g_app.s, MENU_CAPACITY) == was); }
 
-  link_test();
+  link_test(); wifi_test();
   WAKE(); KEY(KEY_EVENT_S2_LONG);
   /* the screen goes off while charging, although it was left in the menu */
   CHECK(sim_light); WAIT(31000); CHECK(!sim_light);

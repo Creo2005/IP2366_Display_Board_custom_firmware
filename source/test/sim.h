@@ -26,6 +26,7 @@ extern char sim_tx[2][256];      /* last lines sent to the ESP: S, P */
 extern int sim_lines[2];
 extern bool sim_wakeable;        /* EN is connected */
 extern int sim_pulses;
+extern bool sim_esp;             /* the ESP has power */
 void sim_rx(const char *body);   /* "$" and the checksum are added */
 void sim_rx_raw(const char *text);
 #endif

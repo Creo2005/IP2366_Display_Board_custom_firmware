@@ -22,6 +22,7 @@ Alternative firmware for the 1.47" display board (PUYA PY32F030K28) that sits on
 - Settings and the charge counter survive a power loss
 - The screen turns off by timer in every state. It wakes on a button, a connected charger or device, or a fault
 - Fault screen: input overvoltage, output overload, short circuit, charge timeout, overheating
+- Wi-Fi switches itself off to save the battery when nothing is connected, and comes back with a charger, a device or the S2 button
 - Wi-Fi through an ESP-12F module: flashing and updates over the air, sensors and settings in Home Assistant
 
 ## Status
@@ -35,7 +36,7 @@ Work in progress, use at your own risk.
 | Battery | 4S LiFePO4 |
 | Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates |
 | Checked only in simulation | fault screens |
-| Not checked | fan control, other cell counts, the 0.96" board |
+| Not checked | Wi-Fi power saving (tested in simulation only), fan control, other cell counts, the 0.96" board |
 
 The 0.96" board has a different screen, do not flash this firmware to it.
 
@@ -44,7 +45,7 @@ The 0.96" board has a different screen, do not flash this firmware to it.
 | Button | On the pages | In the menu |
 |---|---|---|
 | S1 (top) | previous page | up / increase |
-| S2 (middle) | hold: open the menu | press: change / save, hold: back to Home without saving |
+| S2 (middle) | press: Wi-Fi on for 10 minutes, hold: open the menu | press: change / save, hold: back to Home without saving |
 | S3 (bottom) | next page | down / decrease |
 
 The first press on a dark screen only turns it on. The menu closes after 10 seconds without a press.
@@ -97,12 +98,12 @@ Disconnect the battery and USB-C first.
 | IO4 | `DIO` |
 | VCC | `3.3V` |
 | GND | `GND` |
-| EN | 10 kΩ to 3.3 V |
+| EN | 10 kΩ to 3.3 V, and a wire to the PF0 pad (optional, for [Wi-Fi power saving](#wi-fi-power-saving)) |
 | IO15 | GND |
 
 Add a 10–47 µF capacitor between VCC and GND close to the module. Insulate the module with Kapton tape and keep the antenna clear of the board if you can.
 
-How it looks when done (the violet wire is reserved for switching the ESP off later, this firmware does not use it):
+The PF0 pad is on the empty crystal place, see the [board photo](#display-board). How it looks when done (the violet wire goes from `EN` to PF0):
 
 ![ESP-12F soldered to the display board](images/photo-esp.jpg)
 
@@ -227,7 +228,17 @@ With the [ESP-12F soldered in](#over-the-air-with-an-esp-12f), the device appear
 
 The cell count and full voltage are shown but can be changed only with the buttons, because a mistake there is dangerous. `Charging allowed` is not saved: after the display restarts, charging is allowed again.
 
-For now the ESP is always on, which takes about 0.8 Ah per day from a 4S battery. Planned, not in the firmware yet: to save the battery, the display board will switch the ESP off when nothing is connected, and on again during charging or when a device is connected.
+### Wi-Fi power saving
+
+An ESP that is always on takes about 0.8 Ah per day from a 4S battery, so the display board switches it off when it is not needed. This needs the wire from `EN` to the PF0 pad. Without the wire the ESP stays on.
+
+| Wi-Fi is on | How long |
+|---|---|
+| A charger or a device is connected | all the time, and 2 minutes after it is disconnected |
+| Short press of S2 on any page | 10 minutes, press again to extend |
+| The display board has just started or was updated | 10 minutes |
+
+If the screen is dark, the first press only lights it, so press S2 twice. While Wi-Fi is off, the device is unavailable in Home Assistant. **Before an update, press S2 or connect a charger.**
 
 The entity names are in English. The update card, the script messages and the comments in the ESPHome config are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
 

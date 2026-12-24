@@ -38,6 +38,7 @@ void torch_led_set(bool on);
 bool sw6236_irq_is_high(void);
 /* EN of the IP2366 through a resistor: high for 0.1..2 s wakes it, over 10 s resets it. */
 void board_power_wake(bool high);
+void board_esp_power(bool on);
 void sw6236_irq_drive(bool high);
 void sw6236_irq_release(void);
 

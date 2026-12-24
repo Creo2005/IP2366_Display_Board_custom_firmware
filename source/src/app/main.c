@@ -26,6 +26,8 @@
 #define LINK_STATE_MS      1000U
 #define LINK_SETTINGS_MS   10000U    /* and at once after a change */
 #define LINK_LOST_MS       12000U    /* the ESP reports every 5 s */
+#define WIFI_HOLD_MS       120000UL  /* nothing connected any more: time to report it */
+#define WIFI_KEY_MS        600000UL  /* after S2 and after a start: settings, updates */
 #define MAMS_PER_CMAH      36000L
 
 const uint16_t k_screen_off_s[SCREEN_OFF_STEPS] = {0U, 5U, 10U, 30U, 60U, 300U};
@@ -53,6 +55,8 @@ static struct {
   uint32_t link_state_ms;
   uint32_t link_settings_ms;
   uint32_t link_heard_ms;
+  uint32_t wifi_ms;
+  uint32_t wifi_hold;       /* the ESP stays on that long after wifi_ms */
   int32_t rest_mams;
   int32_t avg_ma;
   uint8_t repeat_key;
@@ -76,6 +80,7 @@ static struct {
   bool dirty;
   bool apply_again;         /* a setting was changed while the chip was asleep */
   bool link_settings_due;
+  bool wifi_on;
 } g;
 
 /* ---- menu data ---- */
@@ -570,11 +575,41 @@ static void link_command(const link_msg_t *c)
   }
 }
 
+/* The ESP costs about 0.8 Ah a day, so it runs only while it is useful. */
+static void keep_wifi(uint32_t hold)
+{
+  uint32_t now = millis();
+  uint32_t used = now - g.wifi_ms;
+
+  if (g.wifi_on && used < g.wifi_hold && g.wifi_hold - used >= hold) return;
+  g.wifi_ms = now;
+  g.wifi_hold = hold;
+  if (g.wifi_on) return;
+  g.wifi_on = true;
+  g.link_settings_due = true;
+  board_esp_power(true);
+}
+
+static void run_wifi(void)
+{
+  const sw6236_metrics_t *m = &g_app.m;
+
+  if (m->online && (input_active(m) || output_active(m))) keep_wifi(WIFI_HOLD_MS);
+  if (!g.wifi_on || millis() - g.wifi_ms < g.wifi_hold) return;
+  g.wifi_on = false;
+  if (g_app.wifi != 0U) g.dirty = true;
+  g_app.wifi = 0U;
+  board_esp_power(false);
+}
+
 static void run_link(uint32_t now)
 {
   link_msg_t msg;
 
-  while (link_receive(&msg)) link_command(&msg);
+  while (link_receive(&msg)) {
+    if (g.wifi_on) link_command(&msg);
+  }
+  if (!g.wifi_on) return;
   if (g_app.wifi != 0U && millis() - g.link_heard_ms >= LINK_LOST_MS) {
     g_app.wifi = 0U;
     g.dirty = true;
@@ -670,6 +705,7 @@ static void handle_key(key_event_t evt)
     case SCREEN_HOME:
     case SCREEN_DETAILS:
     case SCREEN_GRAPH:
+      if (evt == KEY_EVENT_S2_CLICK) keep_wifi(WIFI_KEY_MS);
       if (evt == KEY_EVENT_S2_LONG) g_app.screen = SCREEN_MENU;
       else if (evt == KEY_EVENT_S2_CLICK && (g_app.state == STATE_ASLEEP || g_app.state == STATE_NO_OUTPUT)) start_wake(millis());
       else if (evt == KEY_EVENT_S1_CLICK) g_app.screen = g_app.screen == SCREEN_HOME ? SCREEN_GRAPH : (screen_t)(g_app.screen - 1);
@@ -755,6 +791,7 @@ int main(void)
   apply_display();
   keys_init();
   board_uart_init();
+  keep_wifi(WIFI_KEY_MS);
   g_app.flash_ok = board_ext_flash_read_id(g_app.flash_id);
 
   g_app.page = (screen_t)g_app.s.last_page;
@@ -811,6 +848,7 @@ int main(void)
       if (now - g.sample_ms >= period) sample(now);
     }
 
+    run_wifi();
     now = millis();
     run_link(now);
     if (g_app.screen >= SCREEN_MENU && now - g.activity_ms >= MENU_HOME_MS) go_home();

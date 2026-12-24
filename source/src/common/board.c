@@ -427,6 +427,21 @@ void board_power_wake(bool high)
   HAL_GPIO_Init(GPIOA, &gpio);
 }
 
+/* EN of the ESP-12F on PF0 (the empty crystal place). Released, 10 k pull it up: a display board that
+   is being reset or flashed leaves the ESP running. */
+void board_esp_power(bool on)
+{
+  GPIO_InitTypeDef gpio = {0};
+
+  __HAL_RCC_GPIOF_CLK_ENABLE();
+  HAL_GPIO_WritePin(GPIOF, GPIO_PIN_0, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  gpio.Pin = GPIO_PIN_0;
+  gpio.Mode = GPIO_MODE_OUTPUT_OD;
+  gpio.Pull = GPIO_NOPULL;
+  gpio.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOF, &gpio);
+}
+
 void sw6236_irq_drive(bool high)
 {
   GPIO_InitTypeDef gpio = {0};

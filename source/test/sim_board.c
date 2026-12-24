@@ -39,6 +39,9 @@ void board_power_wake(bool high)
   en = high;
 }
 
+bool sim_esp;
+void board_esp_power(bool on) { sim_esp = on; }
+
 /* ESP8266: a line takes its real time at 19200 */
 char sim_tx[2][256];
 int sim_lines[2];
@@ -50,6 +53,7 @@ bool board_uart_busy(void) { return (int32_t)(sim_ms - tx_end) < 0; }
 void board_uart_send(const char *d, uint16_t n)
 {
   int k = d[1] == 'P', i; unsigned sum = 0, got;
+  if (!sim_esp) { printf("FAIL: a line to an ESP that is off\n"); exit(1); }
   if (board_uart_busy() || n > BOARD_UART_LINE || d[0] != '$' || d[n - 1] != '\n' || d[n - 4] != '*') { printf("FAIL: bad line to the ESP\n"); exit(1); }
   for (i = 1; i < n - 4; i++) sum ^= (uint8_t)d[i];
   if (sscanf(d + n - 3, "%2X", &got) != 1 || got != sum) { printf("FAIL: checksum\n"); exit(1); }
