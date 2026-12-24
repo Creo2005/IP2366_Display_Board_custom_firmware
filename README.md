@@ -4,6 +4,8 @@
 
 Alternative firmware for the 1.47" display board (PUYA PY32F030K28) that sits on top of the 140 W IP2366 USB-C power bank / charger module.
 
+![The firmware running on the board](images/photo-screen.jpg)
+
 ![Screens](images/screens-en.png)
 
 > [!WARNING]
@@ -46,6 +48,10 @@ The 0.96" board has a different screen, do not flash this firmware to it.
 
 The first press on a dark screen only turns it on. The menu closes after 10 seconds without a press.
 
+## Display board
+
+![Display board with labelled connection points](images/board-en.jpg)
+
 ## Flashing
 
 There are three ways to replace the factory firmware:
@@ -62,7 +68,10 @@ Settings of the factory firmware are not carried over. After the first flash the
 
 If the ESP-12F is wired correctly, no programmer is needed, not even for the first flash. The ESP writes to the PY32 over its SWD pins, so it works no matter which firmware is on the display board.
 
-1. Load the ESPHome configuration into the ESP-12F **before** soldering it in: see [Wi-Fi](#wi-fi-optional). This first load needs a USB-TTL adapter or an ESP programming board.
+1. Load the ESPHome configuration into the ESP-12F **before** soldering it in: see [Wi-Fi](#wi-fi-optional). This first load needs a USB-TTL adapter or an ESP programming board like this one:
+
+   <img src="images/photo-esp-programmer.jpg" width="420" alt="ESP-12F in a programming board">
+
 2. Solder the module to the display board and check that it is online in Home Assistant.
 3. If your battery is not 4S LiFePO4, disconnect the charger and keep it disconnected until step 6 is done.
 4. Turn on `Display update mode` in Home Assistant. It turns off by itself after 15 minutes.
@@ -76,6 +85,10 @@ If the ESP-12F is wired correctly, no programmer is needed, not even for the fir
 Later updates can be done from the Home Assistant page: [`ha/README.md`](ha/README.md). They keep your settings. If an update is interrupted, start it again: the ESP does not depend on the display firmware.
 
 ### SWD programmer
+
+![J-Link wiring](images/wiring-jlink-en.jpg)
+
+Pin 1 of a J-Link is a reference voltage input. Many copies also give 3.3 V there and power the board. A genuine J-Link does not: feed 3.3 V to the `3.3V` pad from another source.
 
 1. Disconnect the battery and USB-C.
 2. Connect the programmer to the pads on the display board: `3.3V`, `GND`, `DIO`, `CLK`.
@@ -127,6 +140,8 @@ After the battery has been disconnected, the IP2366 may keep its output off unti
 
 One firmware works with and without the ESP module. Wired like this, the ESP can also [replace the factory firmware](#over-the-air-with-an-esp-12f) without a programmer.
 
+![ESP-12F wiring](images/wiring-esp-en.jpg)
+
 | ESP-12F | Display board |
 |---|---|
 | TX | `RXD` |
@@ -138,7 +153,11 @@ One firmware works with and without the ESP module. Wired like this, the ESP can
 | EN | 10 kΩ to 3.3 V |
 | IO15 | GND |
 
-Add a 10–47 µF capacitor between VCC and GND close to the module, and keep the antenna clear of the board.
+Add a 10–47 µF capacitor between VCC and GND close to the module, and keep the antenna clear of the board if you can. Insulate the module with Kapton tape.
+
+How it looks when done (the violet wire is reserved for switching the ESP off later, this firmware does not use it):
+
+![ESP-12F soldered to the display board](images/photo-esp.jpg)
 
 The ESP runs ESPHome and is always on, which takes about 0.8 Ah per day from a 4S battery. Once it works, the display can be updated from Home Assistant: choose `firmware.bin` and press the update button. Settings are kept.
 
@@ -152,7 +171,7 @@ The names in the ESPHome config, the update card and the script messages are in 
 
 ## Wake-up without a charger (optional)
 
-After the battery is connected, the IP2366 normally sleeps until it sees a charger. A 1 kΩ resistor on the empty pads between `ENABLE` of the 6-pin connector and PA11 (pin 21) of the PY32 lets the display board wake it up. Check the pads with a multimeter first.
+After the battery is connected, the IP2366 normally sleeps until it sees a charger. A 1 kΩ resistor on the empty pads between `ENABLE` of the 6-pin connector and PA11 (pin 21) of the PY32 lets the display board wake it up. The place is marked in the [board photo](#display-board). Check the pads with a multimeter first.
 
 ## Building
 
