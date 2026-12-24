@@ -15,6 +15,7 @@ Alternative firmware for the 1.47" display board (PUYA PY32F030K28) that sits on
 ## Features
 
 - New interface with three pages: Home, Details and a 30-minute Power graph
+- Faster screen: the processor runs at 48 MHz instead of 24, and the display bus at 24 MHz instead of 6
 - English (default) and Ukrainian
 - Time to full, time left, Ah per session, voltage per cell
 - Battery settings are written to the IP2366, read back and checked. If the cell count, voltage or current was not accepted, charging is switched off and the error is shown
@@ -234,7 +235,7 @@ If you flash the board with an SWD programmer, the same firmware works without t
 
 ## Wake-up without a charger (optional)
 
-After the battery is connected, the IP2366 normally sleeps until it sees a charger. A 1 kΩ resistor on the empty pads between `ENABLE` of the 6-pin connector and PA11 (pin 21) of the PY32 lets the display board wake it up. The place is marked in the [board photo](#display-board). Check the pads with a multimeter first.
+After the battery is connected, the IP2366 normally sleeps until it sees a charger, and the factory firmware shows a screen asking to plug in USB-C. A 1 kΩ resistor on the empty pads between `ENABLE` of the 6-pin connector and PA11 (pin 21) of the PY32 lets the display board wake it up. The place is marked in the [board photo](#display-board). Check the pads with a multimeter first.
 
 ## Building
 
