@@ -145,6 +145,10 @@ The web page also shows the data and settings listed under [Home Assistant](#hom
 
 Pin 1 of a J-Link is a reference voltage input. Many copies also give 3.3 V there and power the board. A genuine J-Link does not: feed 3.3 V to the `3.3V` pad from another source.
 
+A 4-pin connector soldered to the SWD pads makes it easy to plug the J-Link in. Left to right: `GND`, `CLK`, `DIO`, `3.3V`.
+
+![4-pin connector for the J-Link on the SWD pads](images/photo-swd.jpg)
+
 1. Disconnect the battery and USB-C.
 2. Connect the programmer to the pads on the display board: `3.3V`, `GND`, `DIO`, `CLK`.
    Do not power the board from the programmer and the battery at the same time.
