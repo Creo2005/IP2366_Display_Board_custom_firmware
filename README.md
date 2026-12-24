@@ -48,18 +48,76 @@ The first press on a dark screen only turns it on. The menu closes after 10 seco
 
 ## Flashing
 
+There are three ways to replace the factory firmware:
+
+| Way | What you need | Tested |
+|---|---|---|
+| [Over the air](#over-the-air-with-an-esp-12f) | ESP-12F soldered to the board, Home Assistant | yes, starting from factory firmware 1.5 |
+| [SWD programmer](#swd-programmer) | J-Link or another SWD programmer that supports the PY32F030x8 | yes, with a J-Link |
+| [USB-TTL adapter](#usb-ttl-adapter-not-tested) | 3.3 V USB-TTL adapter | **no** |
+
+Settings of the factory firmware are not carried over. After the first flash the display board uses 4S and 3.65 V per cell.
+
+### Over the air, with an ESP-12F
+
+If the ESP-12F is wired correctly, no programmer is needed, not even for the first flash. The ESP writes to the PY32 over its SWD pins, so it works no matter which firmware is on the display board.
+
+1. Load the ESPHome configuration into the ESP-12F **before** soldering it in: see [Wi-Fi](#wi-fi-optional). This first load needs a USB-TTL adapter or an ESP programming board.
+2. Solder the module to the display board and check that it is online in Home Assistant.
+3. If your battery is not 4S LiFePO4, disconnect the charger and keep it disconnected until step 6 is done.
+4. Turn on `Display update mode` in Home Assistant. It turns off by itself after 15 minutes.
+5. On a PC with Python, save the factory firmware, then write the new one:
+   ```
+   python ota/puya_ota.py --host ESP_ADDRESS backup factory.bin
+   python ota/puya_ota.py --host ESP_ADDRESS flash firmware/firmware.bin
+   ```
+6. Set **Cells**, **Full voltage** and **Charge current** with the buttons.
+
+Later updates can be done from the Home Assistant page: [`ha/README.md`](ha/README.md). They keep your settings. If an update is interrupted, start it again: the ESP does not depend on the display firmware.
+
+### SWD programmer
+
 1. Disconnect the battery and USB-C.
-2. Connect an SWD programmer to the pads on the display board: `3.3V`, `GND`, `DIO`, `CLK`.
+2. Connect the programmer to the pads on the display board: `3.3V`, `GND`, `DIO`, `CLK`.
    Do not power the board from the programmer and the battery at the same time.
-3. Save a copy of the original firmware (64 KB from `0x08000000`).
+3. Save a copy of the factory firmware (64 KB from `0x08000000`).
 4. Write [`firmware.bin`](firmware/firmware.bin) to `0x08000000`.
 5. With the battery still disconnected, power the board from the programmer and set **Cells**, **Full voltage** and **Charge current**.
    "Not written" is normal here: the power board is off. The values are saved and will be written when it wakes up.
 6. Disconnect the programmer, then connect the battery.
 
-Settings of the factory firmware are not carried over.
+### USB-TTL adapter (not tested)
 
-The PY32F030 also has a built-in UART bootloader (`BOOT0` pad), so a USB-TTL adapter may be enough. This has not been tested on this board yet.
+> [!CAUTION]
+> Nobody has tried this on this board yet. The steps come from the documentation of the chip and of the flashing tool. If you try it, please open an issue and tell how it went.
+
+The PY32F030 has a factory UART bootloader. It uses PA14 and PA15, which are the `CLK` and `RXD` pads on this board.
+
+| USB-TTL adapter (3.3 V logic) | Display board |
+|---|---|
+| RXD | `CLK` |
+| TXD | `RXD` |
+| 3.3V | `3.3V` |
+| GND | `GND` |
+
+The `TXD` pad is not used. **Never connect 5 V.** If an ESP module is soldered in, use the over-the-air way instead: it shares these pads.
+
+This erases the whole chip, and the tool cannot save the factory firmware first. If you want a way back, make a copy with an SWD programmer.
+
+1. Disconnect the battery and USB-C. Connect the adapter to the board, but not to the PC yet.
+2. Connect `BOOT0` to `3.3V`, then plug the adapter into the PC. `BOOT0` can be released now.
+3. Get [`puyaisp.py`](https://github.com/wagiminator/MCU-Flash-Tools) and install what it needs: `pip install pyserial hidapi tqdm`.
+4. Run it without options. It should only find the chip and show its data:
+   ```
+   python puyaisp.py
+   ```
+5. If the chip was found, write the firmware:
+   ```
+   python puyaisp.py -f firmware/firmware.bin
+   ```
+6. Unplug the adapter, make sure `BOOT0` is free, and plug it in again. The display should start.
+7. Set **Cells**, **Full voltage** and **Charge current**. "Not written" is normal while the power board is off.
+8. Unplug the adapter, then connect the battery.
 
 ### If USB-C gives 0 V
 
@@ -67,7 +125,7 @@ After the battery has been disconnected, the IP2366 may keep its output off unti
 
 ## Wi-Fi (optional)
 
-One firmware works with and without the ESP module.
+One firmware works with and without the ESP module. Wired like this, the ESP can also [replace the factory firmware](#over-the-air-with-an-esp-12f) without a programmer.
 
 | ESP-12F | Display board |
 |---|---|
@@ -87,9 +145,8 @@ The ESP runs ESPHome and is always on, which takes about 0.8 Ah per day from a 4
 The cell count and full voltage can be changed only with the buttons, not over Wi-Fi.
 
 1. Take [`esphome/ip2366-powerbank.yaml`](esphome/ip2366-powerbank.yaml) and fill in `secrets.yaml` (see [`secrets.example.yaml`](esphome/secrets.example.yaml)).
-2. Install it on the ESP-12F and add the device to Home Assistant.
+2. Install it on the ESP-12F before soldering the module in, then add the device to Home Assistant.
 3. For updates from the Home Assistant page, install the integration and the card: [`ha/README.md`](ha/README.md).
-   Without Home Assistant: turn on `Display update mode` and run `python ota/puya_ota.py --host ESP_ADDRESS flash firmware/firmware.bin`.
 
 The names in the ESPHome config, the update card and the script messages are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
 
