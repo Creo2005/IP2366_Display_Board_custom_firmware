@@ -1,0 +1,1 @@
+{"domain":"ip2366_powerbank","name":"IP2366 Powerbank","version":"1.0.0","codeowners":[],"dependencies":["http"],"after_dependencies":["esphome"],"iot_class":"local_polling","requirements":[]}

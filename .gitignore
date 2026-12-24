@@ -1,0 +1,7 @@
+secrets.yaml
+.pio/
+build/
+__pycache__/
+*.pending
+settings-last.bin
+backup*.bin

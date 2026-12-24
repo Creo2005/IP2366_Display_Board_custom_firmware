@@ -1,0 +1,891 @@
+# Повербанк IP2366: ESP8266 (ESP-12F) між платою дисплея і силовою платою.
+# ESP передає дані в Home Assistant і налаштування назад. Зарядом і захистом керує плата дисплея.
+# Кількість банок і напругу по Wi-Fi змінити не можна, лише кнопками на платі.
+# Живлення ESP вмикає плата дисплея: на зарядці або коли підключено споживача.
+# Зв'язок з платою дисплея: UART 19200, рядки "$...*XX" (опис у PROTOCOL.md).
+
+esphome:
+  name: ip2366-powerbank
+  friendly_name: IP2366 Powerbank
+  includes:
+    - <ESP8266WiFi.h>
+
+esp8266:
+  board: esp12e
+
+logger:
+  baud_rate: 0          # UART зайнятий платою дисплея
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+  ap:
+    ssid: "IP2366 Powerbank"
+    password: !secret ap_password
+
+captive_portal:
+
+status_led:             # синій світлодіод на модулі: блимає, поки немає Wi-Fi або Home Assistant
+  pin:
+    number: GPIO2
+    inverted: true
+
+time:
+  - platform: homeassistant
+    id: ha_time
+    timezone: Europe/Kyiv
+
+uart:
+  id: display_uart
+  tx_pin: GPIO1
+  rx_pin: GPIO3
+  baud_rate: 19200
+  rx_buffer_size: 512
+
+globals:
+  - id: last_frame
+    type: uint32_t
+    initial_value: "0"
+  - id: linked
+    type: bool
+    initial_value: "false"
+  - id: last_any             # будь-який правильний рядок від дисплея
+    type: uint32_t
+    initial_value: "0"
+  - id: want                 # налаштування, які дисплей ще не підтвердив
+    type: 'std::array<int, 20>'
+  - id: want_tries
+    type: 'std::array<uint8_t, 20>'
+
+script:
+  - id: send_line       # додає "$", контрольну суму і кінець рядка
+    parameters:
+      body: string
+    then:
+      - lambda: |-
+          uint8_t sum = 0;
+          for (char ch : body) sum ^= (uint8_t) ch;
+          char tail[8];
+          snprintf(tail, sizeof(tail), "*%02X\n", sum);
+          id(display_uart).write_str("$");
+          id(display_uart).write_str(body.c_str());
+          id(display_uart).write_str(tail);
+
+  - id: use_frame       # рядок S уже перевірено
+    parameters:
+      body: string
+    then:
+      - lambda: |-
+          constexpr int N = 22;
+          long v[N];
+          const char *p = body.c_str() + 1;      // після "S"
+          int n = 0;
+          while (*p == ',' && n < N) {
+            char *end;
+            v[n] = strtol(p + 1, &end, 10);
+            if (end == p + 1) return;
+            n++;
+            p = end;
+          }
+          if (n < N || *p != '\0' || v[0] != 1) return;   // інша версія обміну
+
+          id(last_frame) = millis();
+          id(linked) = true;
+
+          id(battery_level).publish_state(v[1]);
+          id(battery_voltage).publish_state(v[2] / 1000.0f);
+          id(battery_current).publish_state(v[3] / 1000.0f);
+          id(battery_power).publish_state(v[2] / 1000.0f * v[3] / 1000.0f);
+          id(usb_voltage).publish_state(v[4] / 1000.0f);
+          id(usb_current).publish_state(v[5] / 1000.0f);
+          id(usb_power).publish_state(v[6] / 1000.0f);
+
+          static const char *const FLOW[] = {"Idle", "Charging", "Discharging"};
+          static const char *const STAGE[] = {"Standby", "Trickle", "Constant current", "Constant voltage",
+                                              "Waiting", "Full", "Timeout"};
+          static const char *const PROTO[] = {"-", "5 V", "QC", "PD"};
+          id(flow).publish_state(v[8] >= 0 && v[8] < 3 ? FLOW[v[8]] : "Unknown");
+          id(charge_stage).publish_state(v[7] >= 0 && v[7] < 7 ? STAGE[v[7]] : "Unknown");
+          id(protocol).publish_state(v[12] >= 0 && v[12] < 4 ? PROTO[v[12]] : "Unknown");
+          id(battery_full).publish_state(v[7] == 5);
+
+          id(board_temperature).publish_state(v[9] == -32768 ? NAN : v[9] / 10.0f);
+          id(battery_temperature).publish_state(v[10] == -32768 ? NAN : v[10] / 10.0f);
+
+          static const char *const FAULT[] = {"Input overvoltage", "Output overcurrent", "Output short circuit",
+                                              "Charge timeout", "Chip overheating", "Wrong battery voltage",
+                                              "Settings not applied"};
+          std::string text;
+          for (int i = 0; i < 7; i++) {
+            if (!(v[11] >> i & 1)) continue;
+            if (!text.empty()) text += ", ";
+            text += FAULT[i];
+          }
+          if (text.empty()) text = v[11] ? "Unknown" : "None";
+          id(fault_text).publish_state(text);
+          id(fault).publish_state(v[11] != 0);
+
+          static std::string last_fault = "None";  // у лог лише зміни
+          static int last_mode = -1, last_allowed = -1;
+          if (text != last_fault) {
+            if (v[11]) ESP_LOGW("powerbank", "Fault: %s", text.c_str()); else ESP_LOGI("powerbank", "Fault cleared");
+            last_fault = text;
+          }
+          if (v[7] * 8 + v[8] != last_mode) {
+            last_mode = v[7] * 8 + v[8];
+            ESP_LOGI("powerbank", "Mode: %s, stage: %s, battery %.2f V, %ld%%", id(flow).state.c_str(),
+                     id(charge_stage).state.c_str(), v[2] / 1000.0f, v[1]);
+          }
+          if ((v[13] != 0) != last_allowed) {
+            last_allowed = v[13] != 0;
+            ESP_LOGI("powerbank", "Charging %s", last_allowed ? "allowed" : "switched off");
+          }
+
+          id(charge_enable).publish_state(v[13] != 0);
+          if (v[14] >= 0 && v[14] < 6) id(power_limit).publish_state((size_t) v[14]);
+          id(cells).publish_state(v[15]);
+          id(cell_full_voltage).publish_state(v[16] / 1000.0f);
+          id(battery_capacity).publish_state(v[17] / 1000.0f);
+          id(battery_remaining).publish_state(v[18] / 1000.0f);
+          id(session_time).publish_state(v[19] / 60.0f);
+          id(session_charge).publish_state(v[20] / 1000.0f);
+          id(session_energy).publish_state(v[21] / 1000.0f);
+
+  - id: set_item        # змінити налаштування; номер і значення такі, як у меню дисплея
+    parameters:
+      item: int
+      value: int
+    then:
+      - lambda: |-
+          id(want)[item] = value;
+          id(want_tries)[item] = 4;              // ще 3 спроби, потім запис у лог
+          char body[24];
+          snprintf(body, sizeof(body), "C,SET,%d,%d", item, value);
+          id(send_line).execute(std::string(body));
+
+  - id: use_settings    # рядок P: що справді записано в дисплеї
+    parameters:
+      body: string
+    then:
+      - lambda: |-
+          int p[20];
+          const char *s = body.c_str() + 1;
+          if (strncmp(s, ",1", 2) != 0) return;
+          s += 2;
+          int n = 0;
+          while (*s == ',' && n < 20) {
+            char *end;
+            p[n] = (int) strtol(s + 1, &end, 10);
+            if (end == s + 1) return;
+            n++;
+            s = end;
+          }
+          if (n < 20 || *s != '\0') return;
+          static const char *const NAME[] = {"Language", "Cells", "Cell voltage", "Charge current", "Power limit",
+              "Trickle current", "Stop current", "Recharge below", "Discharge down to", "USB-C output", "USB-C mode",
+              "Battery heat guard", "Capacity", "Percent from", "Brightness", "Screen off", "Fan starts at",
+              "Fan stops at", "Temperature offset", "Rotate screen"};
+          static int last[20];
+          static bool known = false;
+          auto show = [](int i, int v) -> std::string {
+            static const char *const LIST[][6] = {{"English", "Ukrainian"}, {"30 W", "45 W", "60 W", "65 W", "100 W", "140 W"},
+                {"0.05 V below full", "0.10 V below full", "0.20 V below full"}, {"off", "on"}, {"in", "out", "in and out"},
+                {"counter", "voltage"}, {"never", "5 s", "10 s", "30 s", "1 min", "5 min"}};
+            static const int8_t KIND[20] = {0, -1, -1, -1, 1, -1, -1, 2, -1, 3, 4, 3, -1, 5, -1, 6, -1, -1, -1, 3};
+            if (KIND[i] >= 0 && v >= 0 && v < 6 && LIST[KIND[i]][v] != nullptr) return LIST[KIND[i]][v];
+            char s[20];
+            if (i == 2) snprintf(s, sizeof(s), "%.2f V", 2.5f + v / 100.0f);
+            else if (i == 8) snprintf(s, sizeof(s), "%.1f V", 2.5f + v / 10.0f);
+            else if (i == 5 || i == 6) snprintf(s, sizeof(s), "%d mA", v * 50);
+            else if (i == 14) snprintf(s, sizeof(s), "%d%%", v * 20);
+            else if (i == 3) snprintf(s, sizeof(s), "%.1f A", v / 10.0f);
+            else if (i == 12) snprintf(s, sizeof(s), "%.1f Ah", v / 10.0f);
+            else if (i == 18) snprintf(s, sizeof(s), "%.1f C", v / 10.0f);
+            else snprintf(s, sizeof(s), i == 1 ? "%d" : "%d C", v);
+            return s;
+          };
+          for (int i = 0; i < 20; i++) {
+            const bool asked = id(want_tries)[i] != 0 && p[i] == id(want)[i];
+            if (asked) id(want_tries)[i] = 0;
+            if (asked || (known && p[i] != last[i]))
+              ESP_LOGI("powerbank", "%s: %s (%s)", NAME[i], show(i, p[i]).c_str(), asked ? "from Home Assistant, confirmed" : "changed on the display");
+            last[i] = p[i];
+          }
+          known = true;
+          { const int v = p[3]; id(set_current).publish_state(v / 10.0f); }
+          { const int v = p[5]; id(set_trickle).publish_state(v * 50.0f); }
+          { const int v = p[6]; id(set_stop).publish_state(v * 50.0f); }
+          { const int v = p[8]; id(set_low_battery).publish_state(2.5f + v / 10.0f); }
+          { const int v = p[12]; id(set_capacity).publish_state(v / 10.0f); }
+          { const int v = p[14]; id(set_brightness).publish_state(v * 20.0f); }
+          { const int v = p[16]; id(set_fan_on).publish_state((float) v); }
+          { const int v = p[17]; id(set_fan_off).publish_state((float) v); }
+          { const int v = p[18]; id(set_temp_offset).publish_state(v / 10.0f); }
+          if (p[0] >= 0 && p[0] < 2) id(set_language).publish_state((size_t) p[0]);
+          if (p[7] >= 0 && p[7] < 3) id(set_recharge).publish_state((size_t) p[7]);
+          if (p[10] >= 0 && p[10] < 3) id(set_typec).publish_state((size_t) p[10]);
+          if (p[13] >= 0 && p[13] < 2) id(set_percent).publish_state((size_t) p[13]);
+          if (p[15] >= 0 && p[15] < 6) id(set_screen_off).publish_state((size_t) p[15]);
+          id(set_output).publish_state(p[9] != 0);
+          id(set_ntc).publish_state(p[11] != 0);
+          id(set_rotation).publish_state(p[19] != 0);
+
+interval:
+  - interval: 20ms      # приймання рядків від плати дисплея
+    then:
+      - lambda: |-
+          static char line[200];
+          static int len = -1;                   // -1: чекаємо "$"
+          uint8_t c;
+          while (id(display_uart).available() && id(display_uart).read_byte(&c)) {
+            if (c == '$') { len = 0; continue; }
+            if (len < 0 || c == '\r') continue;
+            if (c != '\n') {
+              if (len < (int) sizeof(line) - 1) line[len++] = (char) c; else len = -1;
+              continue;
+            }
+            line[len] = '\0';
+            int size = len;
+            len = -1;
+            if (size < 4 || line[size - 3] != '*') continue;
+            uint8_t sum = 0;
+            for (int i = 0; i < size - 3; i++) sum ^= (uint8_t) line[i];
+            char *end;
+            if (strtol(line + size - 2, &end, 16) != sum || *end != '\0') continue;
+            line[size - 3] = '\0';
+            id(last_any) = millis();
+            id(display_link).publish_state(true);
+            if (line[0] == 'S') id(use_frame).execute(std::string(line));
+            if (line[0] == 'P') id(use_settings).execute(std::string(line));
+          }
+
+  - interval: 1s        # немає даних 5 с: у Home Assistant "Невідомо", а не старі цифри
+    then:
+      - lambda: |-
+          for (int i = 0; i < 20; i++) {         // не підтверджено: ще раз
+            if (id(want_tries)[i] == 0) continue;
+            if (--id(want_tries)[i] == 0) {
+              ESP_LOGW("powerbank", "The display did not accept setting %d = %d", i, id(want)[i]);
+              continue;
+            }
+            char body[24];
+            snprintf(body, sizeof(body), "C,SET,%d,%d", i, id(want)[i]);
+            id(send_line).execute(std::string(body));
+          }
+          if (millis() - id(last_any) > 15000) id(display_link).publish_state(false);
+          if (!id(linked) || millis() - id(last_frame) < 5000) return;
+          id(linked) = false;
+          for (auto *s : {id(battery_level), id(battery_voltage), id(battery_current), id(battery_power),
+                          id(usb_voltage), id(usb_current), id(usb_power), id(board_temperature),
+                          id(battery_temperature)})
+            s->publish_state(NAN);
+          id(flow).publish_state("Unknown");
+          id(charge_stage).publish_state("Unknown");
+
+  - interval: 10ms      # оновлення плати дисплея: міст TCP 2366 -> SWD, лише в режимі "Display update mode"
+    then:
+      - lambda: |-
+          // BRIDGE BEGIN
+          struct Swd {
+            enum { DIO = 4, CLK = 5 };
+            static void edge() { digitalWrite(CLK, 0); delayMicroseconds(1); digitalWrite(CLK, 1); delayMicroseconds(1); }
+            static void put(uint32_t v, int n) { while (n--) { digitalWrite(DIO, v & 1); v >>= 1; edge(); } }
+            static uint32_t get(int n) {
+              uint32_t v = 0;
+              for (int i = 0; i < n; i++) {
+                digitalWrite(CLK, 0);
+                delayMicroseconds(1);
+                if (digitalRead(DIO)) v |= 1UL << i;
+                digitalWrite(CLK, 1);
+                delayMicroseconds(1);
+              }
+              return v;
+            }
+            static void release() { pinMode(DIO, INPUT); pinMode(CLK, INPUT); }
+            // req: 1 = AP, 2 = read, 4 = A2, 8 = A3. Returns 1 = OK, 2 = WAIT, 4 = FAULT, 7 = no answer, 8 = parity
+            static uint8_t xfer(uint8_t req, uint32_t &v) {
+              for (int tries = 0; tries < 200; tries++) {
+                put(0x81 | (req << 1) | (__builtin_parity(req) << 5), 8);
+                pinMode(DIO, INPUT_PULLUP);
+                edge();
+                uint8_t ack = get(3);
+                bool bad = false;
+                if (ack == 1 && (req & 2)) {
+                  v = get(32);
+                  bad = get(1) != (uint32_t) __builtin_parity(v);
+                }
+                edge();
+                digitalWrite(DIO, 0);
+                pinMode(DIO, OUTPUT);
+                if (ack == 1 && !(req & 2)) { put(v, 32); put(__builtin_parity(v), 1); }
+                put(0, 8);
+                if (ack != 2) return bad ? 8 : ack;
+              }
+              return 2;
+            }
+            static uint8_t wr(uint8_t req, uint32_t v) { return xfer(req, v); }
+            static uint8_t connect(uint32_t &idr) {
+              digitalWrite(CLK, 1);
+              pinMode(CLK, OUTPUT);
+              digitalWrite(DIO, 1);
+              pinMode(DIO, OUTPUT);
+              put(0xFFFFFFFF, 32); put(0xFFFFFFFF, 24);
+              put(0xE79E, 16);
+              put(0xFFFFFFFF, 32); put(0xFFFFFFFF, 24);
+              put(0, 8);
+              uint8_t a = xfer(2, idr);
+              if (a != 1) return a;
+              if ((a = wr(0, 0x1E)) != 1) return a;              // clear sticky errors
+              if ((a = wr(8, 0)) != 1) return a;                 // SELECT
+              if ((a = wr(4, 0x50000000)) != 1) return a;        // debug power on
+              for (int i = 0; i < 100; i++) {
+                uint32_t st = 0;
+                if ((a = xfer(2 | 4, st)) != 1) return a;
+                if ((st & 0xA0000000) == 0xA0000000) return wr(1, 0x23000012);
+              }
+              return 9;
+            }
+            static uint8_t read(uint32_t addr, uint8_t *out, int n) {
+              uint32_t v = 0;
+              uint8_t a = wr(1 | 4, addr);
+              if (a == 1) a = xfer(1 | 2 | 4 | 8, v);
+              for (int i = 0; a == 1 && i < n; i++) {
+                a = xfer(i == n - 1 ? (2 | 4 | 8) : (1 | 2 | 4 | 8), v);
+                memcpy(out + 4 * i, &v, 4);
+              }
+              return a;
+            }
+            static uint8_t write(uint32_t addr, const uint8_t *in, int n) {
+              uint32_t v = 0;
+              uint8_t a = wr(1 | 4, addr);
+              for (int i = 0; a == 1 && i < n; i++) {
+                memcpy(&v, in + 4 * i, 4);
+                a = wr(1 | 4 | 8, v);
+              }
+              return a == 1 ? xfer(2 | 4 | 8, v) : a;            // RDBUFF: the last write is finished
+            }
+          };
+          static WiFiServer *server = nullptr;
+          static WiFiClient client;
+          static bool active = false;
+          static uint8_t buf[7 + 1024];
+          static int got = 0;
+
+          if (!id(display_update).state) {
+            if (server != nullptr) {
+              client.stop();
+              server->stop();
+              delete server;
+              server = nullptr;
+            }
+            if (active) { Swd::release(); active = false; }
+            return;
+          }
+          if (server == nullptr) {
+            server = new WiFiServer(2366);
+            server->begin();
+          }
+          if (!client.connected()) {
+            if (active) { Swd::release(); active = false; }
+            client = server->accept();
+            if (!client) return;
+            client.setNoDelay(true);
+            client.setTimeout(1000);
+            got = 0;
+          }
+          // request: op, address (4), words (2), data; answer: status, data
+          const uint32_t start = millis();
+          while (client.available() > 0 && millis() - start < 60) {
+            int need = 7;
+            uint32_t addr = 0;
+            uint16_t n = 0;
+            if (got >= 7) {
+              memcpy(&addr, buf + 1, 4);
+              memcpy(&n, buf + 5, 2);
+              if (n > 256) { client.stop(); return; }
+              if (buf[0] == 'W') need += 4 * n;
+            }
+            if (got < need) {
+              int r = client.read(buf + got, need - got);
+              if (r <= 0) return;
+              got += r;
+              if (got < 7) continue;
+              memcpy(&addr, buf + 1, 4);
+              memcpy(&n, buf + 5, 2);
+              if (n > 256) { client.stop(); return; }
+              need = 7 + (buf[0] == 'W' ? 4 * n : 0);
+              if (got < need) continue;
+            }
+            const uint8_t op = buf[0];
+            uint8_t status = 0xEE;
+            int len = 0;
+            got = 0;
+            App.feed_wdt();
+            if (op == 'I') {
+              uint32_t idr = 0;
+              active = true;
+              status = Swd::connect(idr);
+              memcpy(buf + 1, &idr, 4);
+              len = 4;
+            } else if (op == 'R' && active) {
+              status = Swd::read(addr, buf + 1, n);
+              len = 4 * n;
+            } else if (op == 'W' && active) {
+              status = Swd::write(addr, buf + 7, n);
+            } else if (op == 'H' && active) {      // wait until the core stops, up to addr ms
+              const uint32_t t = millis(), limit = addr > 500 ? 500 : addr;
+              uint32_t v = 0;
+              do {
+                status = Swd::read(0xE000EDF0, (uint8_t *) &v, 1);
+                if (status != 1 || (v & (1UL << 17))) break;
+                App.feed_wdt();
+                delay(1);
+              } while (millis() - t < limit);
+              if (status == 1 && !(v & (1UL << 17))) status = 10;
+            } else if (op == 'Z') {
+              Swd::release();
+              active = false;
+              status = 1;
+            }
+            buf[0] = status;
+            client.write(buf, 1 + len);
+          }
+          // BRIDGE END
+
+  - interval: 5s        # стан Wi-Fi і час для екрана
+    then:
+      - lambda: |-
+          const bool net = wifi::global_wifi_component->is_connected();
+          const int link = !net ? 0 : (api::global_api_server->is_connected() ? 2 : 1);
+          auto now = id(ha_time).now();
+          long local = 0;                        // секунди від 1970 за місцевим часом, 0 = невідомо
+          if (now.is_valid()) local = (long) now.timestamp + ESPTime::timezone_offset();
+          char body[48];
+          snprintf(body, sizeof(body), "N,%d,%d,%ld", link, net ? (int) wifi::global_wifi_component->wifi_rssi() : 0, local);
+          id(send_line).execute(std::string(body));
+
+sensor:
+  - platform: template
+    id: battery_level
+    name: Battery level
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: template
+    id: battery_voltage
+    name: Battery voltage
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 2
+  - platform: template
+    id: battery_current          # плюс: заряд, мінус: розряд
+    name: Battery current
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 2
+  - platform: template
+    id: battery_power
+    name: Battery power
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 1
+  - platform: template
+    id: usb_voltage
+    name: USB voltage
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 2
+  - platform: template
+    id: usb_current
+    name: USB current
+    unit_of_measurement: A
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 2
+  - platform: template
+    id: usb_power
+    name: USB power
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 1
+  - platform: template
+    id: board_temperature
+    name: Board temperature
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+  - platform: template
+    id: battery_temperature
+    name: Battery temperature
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+  - platform: template
+    id: battery_remaining
+    name: Battery remaining
+    unit_of_measurement: Ah
+    icon: mdi:battery-medium
+    state_class: measurement
+    accuracy_decimals: 2
+  - platform: template
+    id: session_time
+    name: Session time
+    unit_of_measurement: min
+    device_class: duration
+    accuracy_decimals: 0
+  - platform: template
+    id: session_charge
+    name: Session charge
+    unit_of_measurement: Ah
+    icon: mdi:battery-charging
+    accuracy_decimals: 2
+  - platform: template
+    id: session_energy
+    name: Session energy
+    unit_of_measurement: Wh
+    device_class: energy
+    accuracy_decimals: 1
+  - platform: template
+    id: battery_capacity
+    name: Battery capacity
+    unit_of_measurement: Ah
+    icon: mdi:battery
+    entity_category: diagnostic
+    accuracy_decimals: 1
+  - platform: template
+    id: cells
+    name: Cells
+    unit_of_measurement: S
+    icon: mdi:car-battery
+    entity_category: diagnostic
+    accuracy_decimals: 0
+  - platform: template
+    id: cell_full_voltage
+    name: Cell full voltage
+    unit_of_measurement: V
+    device_class: voltage
+    entity_category: diagnostic
+    accuracy_decimals: 2
+  - platform: wifi_signal
+    name: WiFi signal
+    update_interval: 30s
+    entity_category: diagnostic
+
+text_sensor:
+  - platform: template
+    id: flow
+    name: Mode
+    icon: mdi:swap-vertical
+  - platform: template
+    id: charge_stage
+    name: Charge stage
+    icon: mdi:battery-clock
+  - platform: template
+    id: protocol
+    name: USB protocol
+    icon: mdi:usb-c-port
+  - platform: template
+    id: fault_text
+    name: Fault
+    icon: mdi:alert-circle-outline
+  - platform: wifi_info
+    ip_address:
+      name: IP address
+      entity_category: diagnostic
+
+binary_sensor:
+  - platform: template
+    id: battery_full
+    name: Battery full
+    icon: mdi:battery-check
+  - platform: template
+    id: fault
+    name: Problem
+    device_class: problem
+  - platform: template
+    id: display_link
+    name: Display link
+    device_class: connectivity
+    entity_category: diagnostic
+    on_press:
+      - lambda: 'ESP_LOGI("powerbank", "Display connected");'
+    on_release:
+      - lambda: 'ESP_LOGW("powerbank", "No data from the display");'
+
+switch:
+  - platform: template           # дозволяє прошити плату дисплея по Wi-Fi; сам вимикається
+    id: display_update
+    name: Display update mode
+    icon: mdi:chip
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    entity_category: config
+    on_turn_on:
+      - lambda: 'ESP_LOGI("powerbank", "Display update mode on");'
+      - delay: 15min
+      - switch.turn_off: display_update
+    on_turn_off:
+      - lambda: 'ESP_LOGI("powerbank", "Display update mode off");'
+  - platform: template           # стан показує плата дисплея, а не бажання користувача
+    id: charge_enable
+    name: Charging allowed
+    icon: mdi:battery-charging
+    restore_mode: DISABLED
+    turn_on_action:
+      - lambda: 'id(send_line).execute(std::string("C,CHG,1"));'
+    turn_off_action:
+      - lambda: 'id(send_line).execute(std::string("C,CHG,0"));'
+  - platform: template
+    id: set_output
+    name: USB-C output
+    icon: mdi:usb-port
+    entity_category: config
+    restore_mode: DISABLED
+    turn_on_action:
+      - lambda: "id(set_item).execute(9, 1);"
+    turn_off_action:
+      - lambda: "id(set_item).execute(9, 0);"
+  - platform: template
+    id: set_ntc
+    name: Battery heat guard
+    icon: mdi:thermometer-alert
+    entity_category: config
+    restore_mode: DISABLED
+    turn_on_action:
+      - lambda: "id(set_item).execute(11, 1);"
+    turn_off_action:
+      - lambda: "id(set_item).execute(11, 0);"
+  - platform: template
+    id: set_rotation
+    name: Rotate screen
+    icon: mdi:screen-rotation
+    entity_category: config
+    restore_mode: DISABLED
+    turn_on_action:
+      - lambda: "id(set_item).execute(19, 1);"
+    turn_off_action:
+      - lambda: "id(set_item).execute(19, 0);"
+
+select:
+  - platform: template
+    id: power_limit
+    name: Power limit
+    icon: mdi:speedometer
+    lambda: "return {};"       # невідомо, поки не відповів дисплей
+    update_interval: never
+    options: ["30 W", "45 W", "60 W", "65 W", "100 W", "140 W"]
+    set_action:
+      - lambda: |-
+          auto i = id(power_limit).index_of(x);
+          if (i.has_value()) id(set_item).execute(4, (int) *i);
+  - platform: template
+    id: set_language
+    name: Language
+    icon: mdi:translate
+    entity_category: config
+    lambda: "return {};"
+    update_interval: never
+    options: ["English", "Українська"]
+    set_action:
+      - lambda: |-
+          auto i = id(set_language).index_of(x);
+          if (i.has_value()) id(set_item).execute(0, (int) *i);
+  - platform: template
+    id: set_recharge
+    name: Recharge below
+    icon: mdi:battery-sync
+    entity_category: config
+    lambda: "return {};"
+    update_interval: never
+    options: ["0.05 V below full", "0.10 V below full", "0.20 V below full"]
+    set_action:
+      - lambda: |-
+          auto i = id(set_recharge).index_of(x);
+          if (i.has_value()) id(set_item).execute(7, (int) *i);
+  - platform: template
+    id: set_typec
+    name: USB-C mode
+    icon: mdi:usb-c-port
+    entity_category: config
+    lambda: "return {};"
+    update_interval: never
+    options: ["In only", "Out only", "In and out"]
+    set_action:
+      - lambda: |-
+          auto i = id(set_typec).index_of(x);
+          if (i.has_value()) id(set_item).execute(10, (int) *i);
+  - platform: template
+    id: set_percent
+    name: Percent from
+    icon: mdi:percent
+    entity_category: config
+    lambda: "return {};"
+    update_interval: never
+    options: ["Counter", "Voltage"]
+    set_action:
+      - lambda: |-
+          auto i = id(set_percent).index_of(x);
+          if (i.has_value()) id(set_item).execute(13, (int) *i);
+  - platform: template
+    id: set_screen_off
+    name: Screen off
+    icon: mdi:monitor-off
+    entity_category: config
+    lambda: "return {};"
+    update_interval: never
+    options: ["Never", "5 s", "10 s", "30 s", "1 min", "5 min"]
+    set_action:
+      - lambda: |-
+          auto i = id(set_screen_off).index_of(x);
+          if (i.has_value()) id(set_item).execute(15, (int) *i);
+
+number:
+  - platform: template
+    id: set_current
+    name: Charge current
+    icon: mdi:current-dc
+    entity_category: config
+    unit_of_measurement: "A"
+    mode: box
+    min_value: 1
+    max_value: 9.7
+    step: 0.1
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(3, (int) lroundf(x * 10));"
+  - platform: template
+    id: set_trickle
+    name: Trickle current
+    icon: mdi:current-dc
+    entity_category: config
+    unit_of_measurement: "mA"
+    mode: box
+    min_value: 100
+    max_value: 1000
+    step: 50
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(5, (int) lroundf(x / 50));"
+  - platform: template
+    id: set_stop
+    name: Stop current
+    icon: mdi:battery-check-outline
+    entity_category: config
+    unit_of_measurement: "mA"
+    mode: box
+    min_value: 50
+    max_value: 750
+    step: 50
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(6, (int) lroundf(x / 50));"
+  - platform: template
+    id: set_low_battery
+    name: Discharge down to
+    icon: mdi:battery-10
+    entity_category: config
+    unit_of_measurement: "V"
+    mode: box
+    min_value: 2.5
+    max_value: 3.2
+    step: 0.1
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(8, (int) lroundf((x - 2.5f) * 10));"
+  - platform: template
+    id: set_capacity
+    name: Capacity
+    icon: mdi:battery
+    entity_category: config
+    unit_of_measurement: "Ah"
+    mode: box
+    min_value: 1
+    max_value: 250
+    step: 0.1
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(12, (int) lroundf(x * 10));"
+  - platform: template
+    id: set_brightness
+    name: Brightness
+    icon: mdi:brightness-6
+    entity_category: config
+    unit_of_measurement: "%"
+    mode: box
+    min_value: 20
+    max_value: 100
+    step: 20
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(14, (int) lroundf(x / 20));"
+  - platform: template
+    id: set_fan_on
+    name: Fan starts at
+    icon: mdi:fan
+    entity_category: config
+    unit_of_measurement: "°C"
+    mode: box
+    min_value: 0
+    max_value: 100
+    step: 1
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(16, (int) lroundf(x));"
+  - platform: template
+    id: set_fan_off
+    name: Fan stops at
+    icon: mdi:fan-off
+    entity_category: config
+    unit_of_measurement: "°C"
+    mode: box
+    min_value: 0
+    max_value: 100
+    step: 1
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(17, (int) lroundf(x));"
+  - platform: template
+    id: set_temp_offset
+    name: Board temperature offset
+    icon: mdi:thermometer-plus
+    entity_category: config
+    unit_of_measurement: "°C"
+    mode: box
+    min_value: -10
+    max_value: 10
+    step: 0.1
+    lambda: "return {};"
+    update_interval: never
+    set_action:
+      - lambda: "id(set_item).execute(18, (int) lroundf(x * 10));"
+
+button:
+  - platform: restart
+    name: Restart WiFi module
+    entity_category: diagnostic
