@@ -33,6 +33,17 @@ wifi:
     ssid: "IP2366 Powerbank"
     password: !secret ap_password
 
+# Without Home Assistant: remove "# " in the lines below and add web_password to secrets.yaml.
+# The page http://ESP_ADDRESS (user admin) then has the "Display update mode" switch.
+# Без Home Assistant: прибери "# " у рядках нижче й додай web_password у secrets.yaml.
+# web_server:
+#   port: 80
+#   local: true
+#   auth:
+#     username: admin
+#     password: !secret web_password
+#     type: digest
+
 captive_portal:
 
 status_led:             # синій світлодіод на модулі: блимає, поки немає Wi-Fi або Home Assistant
@@ -56,7 +67,7 @@ globals:
   - id: last_frame
     type: uint32_t
     initial_value: "0"
-  - id: linked
+  - id: display_linked
     type: bool
     initial_value: "false"
   - id: last_any             # будь-який правильний рядок від дисплея
@@ -100,7 +111,7 @@ script:
           if (n < N || *p != '\0' || v[0] != 1) return;   // інша версія обміну
 
           id(last_frame) = millis();
-          id(linked) = true;
+          id(display_linked) = true;
 
           id(battery_level).publish_state(v[1]);
           id(battery_voltage).publish_state(v[2] / 1000.0f);
@@ -283,8 +294,8 @@ interval:
             id(send_line).execute(std::string(body));
           }
           if (millis() - id(last_any) > 15000) id(display_link).publish_state(false);
-          if (!id(linked) || millis() - id(last_frame) < 5000) return;
-          id(linked) = false;
+          if (!id(display_linked) || millis() - id(last_frame) < 5000) return;
+          id(display_linked) = false;
           for (auto *s : {id(battery_level), id(battery_voltage), id(battery_current), id(battery_power),
                           id(usb_voltage), id(usb_current), id(usb_power), id(board_temperature),
                           id(battery_temperature)})

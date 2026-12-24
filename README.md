@@ -58,7 +58,7 @@ There are three ways to replace the factory firmware:
 
 | Way | What you need | Tested |
 |---|---|---|
-| [Over the air](#over-the-air-with-an-esp-12f) | ESP-12F soldered to the board, Home Assistant | yes, starting from factory firmware 1.5 |
+| [Over the air](#over-the-air-with-an-esp-12f) | ESP-12F soldered to the board, ESPHome, Home Assistant ([or a PC only](#without-home-assistant-not-tested)) | yes, with Home Assistant, starting from factory firmware 1.5 |
 | [SWD programmer](#swd-programmer) | J-Link or another SWD programmer that supports the PY32F030x8 | yes, with a J-Link |
 | [USB-TTL adapter](#usb-ttl-adapter-not-tested) | 3.3 V USB-TTL adapter | **no** |
 
@@ -67,6 +67,14 @@ Settings of the factory firmware are not carried over. After the first flash the
 ### Over the air, with an ESP-12F
 
 The ESP-12F writes to the PY32 over its SWD pins, so no programmer is needed, not even for the first flash, and it does not matter which firmware is on the display board. It stays in the device: later it sends data to Home Assistant and installs updates.
+
+> [!IMPORTANT]
+> The ESP-12F alone is not enough. You need:
+> - an **ESP-12F** module with [ESPHome](https://esphome.io) loaded into it;
+> - **Home Assistant** with the ESPHome Device Builder app (add-on): it loads ESPHome into the module and has the switch that allows writing to the display board;
+> - a **PC with Python** on the same network for the first flash. Later updates need only the Home Assistant page.
+>
+> No Home Assistant? See [below](#without-home-assistant-not-tested).
 
 **1. Load ESPHome into the ESP-12F, before soldering it in**
 
@@ -117,6 +125,19 @@ If the update is interrupted, start it again: the ESP does not depend on the dis
 Set **Cells**, **Full voltage** and **Charge current** with the buttons.
 
 Later updates can be done from the Home Assistant page: choose `firmware.bin` and press the update button. Install the integration and the card once: [`ha/README.md`](ha/README.md). Updates keep your settings.
+
+#### Without Home Assistant (not tested)
+
+The ESP can show its own web page with the same switch. This configuration compiles, but nobody has tried it on a device yet.
+
+1. Install ESPHome on a PC: `pip install esphome`.
+2. In [`esphome/ip2366-powerbank.yaml`](esphome/ip2366-powerbank.yaml), remove `# ` from the `web_server` lines, and add `web_password` to `secrets.yaml`.
+3. Load it into the ESP-12F before soldering: `esphome run ip2366-powerbank.yaml`.
+4. Solder the module as in step 2 above.
+5. Open `http://ESP_ADDRESS` in a browser (user `admin`) and turn on `Display update mode`.
+6. Continue from the commands in step 4 above. Updates are done the same way.
+
+The web page also shows the data and settings listed under [Home Assistant](#home-assistant).
 
 ### SWD programmer
 
@@ -172,11 +193,34 @@ After the battery has been disconnected, the IP2366 may keep its output off unti
 
 ## Home Assistant
 
-With the [ESP-12F soldered in](#over-the-air-with-an-esp-12f), Home Assistant shows the battery and USB-C data and changes the display board settings. The cell count and full voltage can be changed only with the buttons, not over Wi-Fi.
+With the [ESP-12F soldered in](#over-the-air-with-an-esp-12f), the device appears in Home Assistant through the ESPHome integration.
+
+**Data**
+
+| Group | Entities |
+|---|---|
+| Battery | level, voltage, current, power, temperature, remaining Ah, capacity, cells, full voltage per cell, full or not |
+| USB-C | voltage, current, power, protocol (5 V, QC, PD) |
+| Current session | time, Ah, Wh |
+| State | mode (charging, discharging, idle), charge stage, fault, problem |
+| Board | board temperature, link with the display, Wi-Fi signal, IP address |
+
+**Settings and controls**
+
+| Group | Entities |
+|---|---|
+| Charging | charging allowed, charge current, trickle current, stop current, recharge below, power limit |
+| Output | USB-C output on/off, USB-C mode (in, out, both), discharge down to |
+| Battery | capacity, percent source, battery heat guard |
+| Screen | language, brightness, screen off time, rotation |
+| Cooling | fan start and stop temperature, board temperature offset |
+| Service | display update mode, restart of the Wi-Fi module |
+
+The cell count and full voltage are shown but can be changed only with the buttons, because a mistake there is dangerous. `Charging allowed` is not saved: after the display restarts, charging is allowed again.
 
 The ESP is always on, which takes about 0.8 Ah per day from a 4S battery.
 
-The names in the ESPHome config, the update card and the script messages are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
+The entity names are in English. The update card, the script messages and the comments in the ESPHome config are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
 
 If you flash the board with an SWD programmer, the same firmware works without the ESP, just without Wi-Fi.
 
@@ -187,7 +231,9 @@ After the battery is connected, the IP2366 normally sleeps until it sees a charg
 ## Building
 
 `bash source/build.sh` on Linux or WSL, with `arm-none-eabi-gcc` and newlib installed. `bash source/build.sh test` runs the firmware against a simulated IP2366 and screen (needs `gcc`).
-The result is in `/tmp/ip2366-build`, set `OUT` to change it. There is also a `platformio.ini`, but the PlatformIO build has not been checked.
+GitHub Actions runs the tests and the build after every change of the source. The files are attached to the run on the Actions page. A tag that matches the firmware version, such as `v0.4.4`, also creates a release.
+
+The result of a local build is in `/tmp/ip2366-build`, set `OUT` to change it. There is also a `platformio.ini`, but the PlatformIO build has not been checked.
 
 | Folder | Contents |
 |---|---|
