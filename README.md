@@ -149,6 +149,10 @@ A 4-pin connector soldered to the SWD pads makes it easy to plug the J-Link in. 
 
 ![4-pin connector for the J-Link on the SWD pads](images/photo-swd.jpg)
 
+The J-Link connected. Wires in this photo: black `GND`, blue `CLK`, yellow `DIO`, red `3.3V`. For the pin numbers on the J-Link, follow the diagram above.
+
+![J-Link connected to the display board](images/photo-jlink.jpg)
+
 1. Disconnect the battery and USB-C.
 2. Connect the programmer to the pads on the display board: `3.3V`, `GND`, `DIO`, `CLK`.
    Do not power the board from the programmer and the battery at the same time.
