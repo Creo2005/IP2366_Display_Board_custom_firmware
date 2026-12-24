@@ -1,0 +1,75 @@
+name: Firmware
+
+# Every change of the source: tests and a build, the files are kept with the run.
+# A tag such as v0.4.4: the same, then a release. The tag must match FW_VERSION in project_config.h.
+on:
+  push:
+    branches: [main]
+    paths: ["source/**", "firmware/**", ".github/workflows/firmware.yml"]
+    tags: ["v*"]
+  pull_request:
+    paths: ["source/**", "firmware/**", ".github/workflows/firmware.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04          # the same compiler as the author's build
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Install the compilers
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ca-certificates git gcc libc6-dev gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - uses: actions/checkout@v7
+      - name: Version
+        id: version
+        run: |
+          v=$(sed -n 's/^#define FW_VERSION "\(.*\)".*/\1/p' source/include/project_config.h)
+          test -n "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match FW_VERSION $v"; exit 1
+          fi
+      - name: Test
+        run: OUT="$PWD/out" bash source/build.sh test
+      - name: Build
+        run: |
+          OUT="$PWD/out" bash source/build.sh
+          sha256sum out/firmware.bin firmware/firmware.bin
+      - name: Compare with the file in the firmware folder
+        run: |
+          if cmp out/firmware.bin firmware/firmware.bin; then exit 0; fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::firmware/firmware.bin is not the build of this source"; exit 1; fi
+          echo "::warning::firmware/firmware.bin differs from the build of this source"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ steps.version.outputs.version }}
+          path: |
+            out/firmware.bin
+            out/firmware.hex
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: firmware-${{ needs.build.outputs.version }}
+          path: out
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          (cd out && sha256sum firmware.bin firmware.hex > SHA256SUMS.txt)
+          pre=; case "$VERSION" in *-*) pre=--prerelease;; esac
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $pre
