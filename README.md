@@ -14,11 +14,13 @@ Alternative firmware for the 1.47" display board (PUYA PY32F030K28) that sits on
 
 ## Features
 
-- New interface with three pages: Home, Details and a 30-minute Power graph
+- New interface with four pages: Home, Details, a 30-minute Power graph and History
+- History of charges, discharges and faults with a power graph for each, battery cycles and measured capacity. Needs an [extra memory chip](#history-optional)
 - Faster screen: the processor runs at 48 MHz instead of 24, and the display bus at 24 MHz instead of 6
 - English (default) and Ukrainian
 - Time to full, time left, Ah per session, voltage per cell
 - Battery settings are written to the IP2366, read back and checked. If the cell count, voltage or current was not accepted, charging is switched off and the error is shown
+- A full LiFePO4 battery is left alone while the charger stays connected, [no recharging every minute](#recharging-a-full-battery)
 - Settings and the charge counter survive a power loss
 - The screen turns off by timer in every state. It wakes on a button, a connected charger or device, or a fault
 - Fault screen: input overvoltage, output overload, short circuit, charge timeout, overheating
@@ -34,8 +36,8 @@ Work in progress, use at your own risk.
 | Display board | JTYJ-2366-TFT V1.3, 1.47", 320×172 |
 | Power board | IP2366 revision D (the version **with** I²C) |
 | Battery | 4S LiFePO4 |
-| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates, Wi-Fi power saving, fan (start and stop temperature lowered for the test) |
-| Checked only in simulation | fault screens |
+| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates, Wi-Fi power saving, history of charges and discharges, no recharging of a full battery, fan (start and stop temperature lowered for the test) |
+| Checked only in simulation | fault screens and fault records, measured capacity |
 | Not checked | other cell counts, the 0.96" board |
 
 The 0.96" board has a different screen, do not flash this firmware to it.
@@ -45,7 +47,7 @@ The 0.96" board has a different screen, do not flash this firmware to it.
 | Button | On the pages | In the menu |
 |---|---|---|
 | S1 (top) | previous page | up / increase |
-| S2 (middle) | press: Wi-Fi on for 10 minutes, hold: open the menu | press: change / save, hold: back to Home without saving |
+| S2 (middle) | press: Wi-Fi on for 10 minutes, on the History page also opens the list of records; hold: open the menu | press: change / save, hold: back to Home without saving |
 | S3 (bottom) | next page | down / decrease |
 
 The first press on a dark screen only turns it on. The menu closes after 10 seconds without a press.
@@ -253,6 +255,34 @@ The board has two pads for a 5 V fan. They are next to the small coil marked 6R8
 - While it runs, a small fan turns in the top right corner of the screen.
 
 Tested with a 50×50×10 mm fan, 5 V, 0.22 A: 4.83 V at the fan, the 5 V converter stayed below 40 °C (no charging, room temperature).
+
+## History (optional)
+
+The board has an empty place for an 8-pin SPI flash chip, on the right in the [board photo](#display-board). The white dot marks pin 1. With a W25Q128 (16 MB, 3.3 V) soldered there, the display board keeps a history:
+
+- the **History** page shows battery cycles, the measured capacity and the latest records;
+- S2 opens the list of records, S1 and S3 move through it, S2 again opens a record with its power graph. Hold S2 to go back to Home;
+- a charge or discharge is recorded with its time, Ah, Wh and the reason it ended, a fault with the 5 minutes before it;
+- there is room for about 4000 records and 500 hours of measurements, then the oldest ones are overwritten.
+
+The capacity is measured on a run from full to empty or from empty to full. Do not update the firmware in the middle of such a run. The date comes from Home Assistant through the ESP-12F. Without it records have no date.
+
+> [!WARNING]
+> **The first start erases the whole memory chip.** If it was used before, save what you need from it first. This takes up to 3 minutes, and the display works meanwhile.
+
+Without the chip everything else works as usual. Only the W25Q128FV has been tried. The firmware also accepts chips from 1 to 8 MB with the same commands, with less room for measurements.
+
+## Recharging a full battery
+
+After a full charge, the voltage of a LiFePO4 battery falls below the recharge level of the IP2366 within a minute. With the charger left connected, the chip then started a short charge every 15 to 55 seconds, again and again.
+
+Now, when a LiFePO4 battery is full, the firmware tells the chip not to recharge. Charging is allowed again when:
+
+- the charger is disconnected;
+- the voltage falls below 3.30 V per cell;
+- 24 hours have passed.
+
+So the **Recharge below** setting has almost no effect with LiFePO4 (full voltage below 3.88 V per cell). With Li-ion it works as before.
 
 ## Wake-up without a charger (optional)
 

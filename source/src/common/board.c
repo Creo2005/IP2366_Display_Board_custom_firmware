@@ -629,11 +629,6 @@ bool board_uart_read(uint8_t *byte)
   return true;
 }
 
-static void flash_spi_delay(void)
-{
-  short_delay_cycles(12U);
-}
-
 static void flash_cs_set(bool high)
 {
   if (high) {
@@ -661,30 +656,28 @@ static void flash_mosi_set(bool high)
   }
 }
 
-static bool flash_miso_is_high(void)
+/* About 1.5 MHz by hand: the pins have no SPI here. */
+__attribute__((optimize("O2"))) uint8_t board_flash_transfer(uint8_t tx)
 {
-  return HAL_GPIO_ReadPin(GPIOF, GPIO_PIN_3) == GPIO_PIN_SET;
+  uint32_t rx = 0U;
+  uint32_t bit;
+
+  for (bit = 0x80U; bit != 0U; bit >>= 1) {
+    GPIOA->BSRR = (tx & bit) != 0U ? GPIO_PIN_4 : (uint32_t)GPIO_PIN_4 << 16;
+    __NOP();
+    GPIOA->BSRR = GPIO_PIN_0;
+    __NOP();
+    __NOP();
+    __NOP();
+    if ((GPIOF->IDR & GPIO_PIN_3) != 0U) rx |= bit;
+    GPIOA->BRR = GPIO_PIN_0;
+  }
+  return (uint8_t)rx;
 }
 
-static uint8_t flash_spi_transfer(uint8_t tx)
+void board_flash_select(bool on)
 {
-  uint8_t i;
-  uint8_t rx = 0U;
-
-  for (i = 0U; i < 8U; ++i) {
-    flash_mosi_set((tx & 0x80U) != 0U);
-    tx <<= 1;
-    flash_spi_delay();
-    flash_sck_set(true);
-    flash_spi_delay();
-    rx <<= 1;
-    if (flash_miso_is_high()) {
-      rx |= 1U;
-    }
-    flash_sck_set(false);
-    flash_spi_delay();
-  }
-  return rx;
+  flash_cs_set(!on);
 }
 
 bool board_ext_flash_read_id(uint8_t id[3])
@@ -710,11 +703,16 @@ bool board_ext_flash_read_id(uint8_t id[3])
   gpio.Speed = GPIO_SPEED_FREQ_HIGH;
   HAL_GPIO_Init(GPIOF, &gpio);
 
+  flash_cs_set(false);              /* wake it, should it sleep */
+  (void)board_flash_transfer(0xABU);
+  flash_cs_set(true);
+  delay_ms(1U);
+
   flash_cs_set(false);
-  (void)flash_spi_transfer(0x9FU);
-  id[0] = flash_spi_transfer(0xFFU);
-  id[1] = flash_spi_transfer(0xFFU);
-  id[2] = flash_spi_transfer(0xFFU);
+  (void)board_flash_transfer(0x9FU);
+  id[0] = board_flash_transfer(0xFFU);
+  id[1] = board_flash_transfer(0xFFU);
+  id[2] = board_flash_transfer(0xFFU);
   flash_cs_set(true);
 
   flash_sck_set(false);

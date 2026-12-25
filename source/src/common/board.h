@@ -47,7 +47,9 @@ void board_lcd_dc_set(bool data);
 void board_lcd_reset_set(bool high);
 void board_spi_write8(uint8_t data);
 void board_spi_write(const uint8_t *data, uint32_t len);
-bool board_ext_flash_read_id(uint8_t id[3]);
+bool board_ext_flash_read_id(uint8_t id[3]);      /* also sets up the pins */
+void board_flash_select(bool on);
+uint8_t board_flash_transfer(uint8_t tx);
 
 void keys_init(void);
 void keys_poll(void);

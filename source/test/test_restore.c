@@ -49,6 +49,11 @@ int main(void)
   CHECK(ip2366_guard(&c) == IP2366_OK && !charging() && sim_writes == n);
   sim_reg[0x31] = 0;
 
+  /* a full battery rests: only the recharge level changes, also when the settings are written again */
+  { uint8_t was = sim_reg[8], ctl = sim_reg[0]; CHECK((was >> 2 & 3) == c.recharge + 1);
+    CHECK(ip2366_rest(&c, true) && sim_reg[8] == (was & ~0x0C) && sim_reg[0] == ctl); CHECK(ip2366_apply(&c) == IP2366_OK && sim_reg[8] == (was & ~0x0C) && ip2366_all_written());
+    sim_asleep = true; CHECK(!ip2366_rest(&c, false)); sim_asleep = false; CHECK(ip2366_apply(&c) == IP2366_OK && sim_reg[8] == was && sim_reg[0] == ctl); }
+
   /* the chip restarted while running */
   sim_chip_reset(); sim_unsafe_ms = 0;
   CHECK(ip2366_guard(&c) == IP2366_OK && safe() && charging() && sim_unsafe_ms < 100);

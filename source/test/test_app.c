@@ -1,6 +1,7 @@
 /* Runs the whole program against the simulated chip and panel; saves screenshots as .ppm to $SHOTS. */
 #include "sim.h"
 #include "app.h"
+#include "journal.h"
 #include "board.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,8 +123,130 @@ static void fan_test(void)
   g_app.s.fan_on_temp_c = on; g_app.s.fan_off_temp_c = off; WAIT(14000); CHECK(!sim_fan); charge(); WAIT(2000);
 }
 
+/* The history in the external memory */
+#define TIME0 1798234200U      /* 25.12.2026 21:30 */
+static log_t rec(int back) { log_t l; memset(&l, 0, sizeof l); if (!store_log_read((uint32_t)back, &l)) { bad++; printf("FAIL record %d\n", back); } return l; }
+static void log_test(void)
+{
+  uint32_t n, tr; log_t l; health_t h, h0; trace_t t; int k; uint8_t cap = g_app.s.percent_by_voltage;
+  idle(); WAIT(5000); n = store_log_count(); CHECK(store_state() == STORE_READY && n > 0); CHECK(cap == 0);
+  sim_rx("N,2,-61,1798234200"); WAIT(500);
+  /* a charge of 20 min, 5.87 A, 13.42 V, unplugged */
+  journal_health(&g_app, &h0); charge(); WAIT(1200000); idle(); WAIT(5000);
+  CHECK(store_log_count() == n + 1); l = rec(0);
+  printf("app: charge %u s, %u mAh, %u mWh, max %u, %u-%u %%, %u measurements, at %u\n", l.seconds, l.mah, l.mwh, l.max_w10, l.percent_from, l.percent_to, l.trace_count, l.time);
+  CHECK(l.type == LOG_CHARGE && l.why == END_UNPLUGGED && l.seconds >= 1198 && l.seconds <= 1201 && l.mah >= 1950 && l.mah <= 1960 && l.mwh >= 26100 && l.mwh <= 26300 && l.max_w10 == 787 && l.t_board == 29);
+  CHECK(l.trace_count >= 598 && l.trace_count <= 602 && l.time >= TIME0 && l.time <= TIME0 + 2 && l.vbat_mv == 13420 && l.ibat_ma == 5870);
+  CHECK(store_trace_read(l.trace_first, &t) && t.vbat_mv == 13420 && t.ibat_ma == 5870 && t.vbus_mv == 20050 && t.ibus_ma == 4120 && t.t_board == 29 && t.t_battery == 24);
+  /* a discharge; a charger that drops the voltage for a moment does not cut a charge in two */
+  discharge(); WAIT(600000); idle(); WAIT(4500); l = rec(0); CHECK(store_log_count() == n + 2 && l.type == LOG_DISCHARGE && l.ibat_ma == -3100 && l.mah >= 514 && l.mah <= 518 && l.why == END_UNPLUGGED);
+  journal_health(&g_app, &h); CHECK(l.total_out_mah >= 516 && h.cycles10 >= h0.cycles10);
+  charge(); WAIT(120000); idle(); WAIT(1500); charge(); WAIT(120000); CHECK(store_log_count() == n + 2);
+  /* straight from charging to discharging, then nothing worth writing */
+  discharge(); WAIT(120000); CHECK(store_log_count() == n + 3); l = rec(0); CHECK(l.type == LOG_CHARGE && l.seconds >= 237 && l.seconds <= 242); idle(); WAIT(4500); CHECK(store_log_count() == n + 4);
+  measures(13400, 20, 5000, 20); sim_reg[0x31] = 8; sim_reg[0x34] = 0x60; WAIT(20000); idle(); WAIT(5000); CHECK(store_log_count() == n + 4);
+  /* a short circuit: a record of its own with the minutes before it, not repeated every second */
+  discharge(); WAIT(400000); sim_reg[0x38] |= 0x10; WAIT(1500); CHECK(store_log_count() == n + 5); l = rec(0);
+  CHECK(l.type == LOG_FAULT && l.why == FAULT_SHORT && l.trace_count == 150 && l.vbat_mv == 12960 && l.ibat_ma == -3100 && l.vbus_mv == 15010 && l.percent_to == g_app.percent);
+  CHECK(store_trace_read(l.trace_first + 149, &t) && (t.state & 0x80) && t.ibat_ma == -3100 && store_trace_read(l.trace_first, &t) && !(t.state & 0x80));
+  for (k = 0; k < 5; k++) { KEY(KEY_EVENT_S2_CLICK); WAIT(1500); sim_reg[0x38] |= 0x10; WAIT(1500); } CHECK(store_log_count() == n + 5);
+  sim_reg[0x38] = 0; idle(); WAIT(5000); KEY(KEY_EVENT_S3_CLICK); CHECK(store_log_count() == n + 6); l = rec(0); CHECK(l.type == LOG_DISCHARGE && l.why == END_FAULT);
+  /* the real capacity: from empty to full, with a break on the way */
+  g_app.s.capacity_mah = 12000; sim_rx("C,SET,12,121"); sim_rx("C,SET,12,120"); WAIT(1000);
+  discharge(); measures(11100, 3000, 15000, 2000); WAIT(130000); idle(); WAIT(5000); l = rec(0); CHECK(l.why == END_EMPTY && g_app.percent == 0);
+  charge(); measures(13400, 6000, 20000, 4500); WAIT(3600000); discharge(); measures(13000, 3000, 15000, 2000); WAIT(1200000); charge(); measures(13400, 6000, 20000, 4500); WAIT(4100000);
+  sim_reg[0x31] = 0x35; measures(14600, 0, 20000, 0); WAIT(3000); l = rec(0); journal_health(&g_app, &h);
+  printf("app: real capacity %u mAh, %u.%u cycles, runs %u\n", h.measured_mah, h.cycles10 / 10, h.cycles10 % 10, l.measured_runs);
+  CHECK(l.why == END_FULL && l.type == LOG_CHARGE && h.measured_mah > 11700 && h.measured_mah < 11950 && l.measured_mah == h.measured_mah && l.measured_runs == 1);
+  idle(); WAIT(5000);
+  /* looking at it */
+  for (k = 0; k < 2; k++) {
+    g_app.s.language = (uint8_t)k; while (g_app.screen != SCREEN_HISTORY) KEY(KEY_EVENT_S3_CLICK); WAIT(1000); shot(name("m-history", k));
+    KEY(KEY_EVENT_S2_CLICK); CHECK(g_app.screen == SCREEN_LOG); shot(name("n-log", k)); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); shot(name("n-log-down", k)); CHECK(g_app.log_index == 4);
+    KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_CLICK); CHECK(g_app.screen == SCREEN_RECORD); shot(name("o-discharge", k));
+    while (g_app.record.type != LOG_FAULT) KEY(KEY_EVENT_S3_CLICK); shot(name("o-fault", k));
+    while (g_app.log_index) { KEY(KEY_EVENT_S1_CLICK); } shot(name("o-charge", k)); KEY(KEY_EVENT_S1_CLICK); CHECK(g_app.log_index == 0 && g_app.screen == SCREEN_RECORD);
+    { log_t keep = g_app.record; g_app.record.seconds = 359940; g_app.record.mah = 249900; g_app.record.mwh = 5500000; g_app.record.percent_from = g_app.record.percent_to = 100; g_app.record.max_w10 = 1400; g_app.record.seq ^= 1; WAIT(1000); shot(name("o-widest", k)); g_app.record = keep; }
+    KEY(KEY_EVENT_S2_CLICK); CHECK(g_app.screen == SCREEN_LOG); sim_down[2] = true; WAIT(8000); sim_down[2] = false; CHECK(g_app.log_index == store_log_count() - 1); shot(name("n-log-end", k));
+    WAIT(300); KEY(KEY_EVENT_S2_LONG); CHECK(g_app.screen == SCREEN_HOME);
+  }
+  while (g_app.screen != SCREEN_HISTORY) KEY(KEY_EVENT_S3_CLICK);
+  KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S2_CLICK); g_app.s.screen_off = 0; WAIT(58000); CHECK(g_app.screen == SCREEN_RECORD); WAIT(4000); CHECK(g_app.screen == SCREEN_HOME); g_app.s.screen_off = 3;
+  /* the date */
+  { static const uint32_t d[] = {1U, 951782400U + 86399U, 1798761599U, 1798761600U, 1835395200U, 2147483647U}; int m; for (m = 0; m < 6; m++) { char s[24]; g_app.record = rec(0); g_app.record.time = d[m]; g_app.screen = SCREEN_RECORD; screens_reset(); WAKE(); WAIT(600); snprintf(s, sizeof s, "p-date%d", m); shot(s); } g_app.screen = SCREEN_HOME; }
+  /* idle: nothing is written */
+  n = store_log_count(); tr = store_trace_next(); k = sim_nor_erases; WAIT(3600000); CHECK(store_log_count() == n && store_trace_next() == tr && sim_nor_erases == k);
+  printf("app: %u records, %u measurements, %d sectors erased\n", n, tr, sim_nor_erases);
+  { FILE *f = getenv("NOROUT") ? fopen(getenv("NOROUT"), "wb") : NULL; if (f) { fwrite(sim_nor, 1, 0x1000000, f); fclose(f); } }
+  g_app.s.language = 1; charge(); WAIT(2000);
+}
+
+/* A restart with the memory of the run before, untouched and then damaged in different ways */
+static void restart_test(void)
+{
+  extern void store_test_reset(void);
+  uint32_t n = store_log_count(), tr = store_trace_next(), k; log_t a = rec(0), b; health_t h, g2; trace_t t; static uint8_t copy[0x1000000];
+  journal_health(&g_app, &h); CHECK(n > 5 && tr > 3000 && h.measured_mah == a.measured_mah && h.measured_mah > 11000 && a.total_out_mah > 0);
+  CHECK(store_trace_read(tr - 1, &t) && !store_trace_read(tr, &t)); (void)g2;
+  memcpy(copy, sim_nor, sizeof copy);
+  /* goes on where it stopped */
+  charge(); WAIT(120000); idle(); WAIT(5000); CHECK(store_log_count() == n + 1); b = rec(0); CHECK(b.seq == a.seq + 1 && b.total_in_mah > a.total_in_mah && b.measured_mah == a.measured_mah && b.time == 0);
+  /* power lost while the last record was written: it is skipped, the rest stays */
+  memcpy(sim_nor, copy, sizeof copy); memset(sim_nor + 4096 + 64 * n, 0x5A, 20); store_test_reset(); { uint8_t id[3] = {0xEF, 0x40, 0x18}; store_init(id); } CHECK(store_state() == STORE_READY && store_log_count() == n + 1 && store_trace_next() == tr); CHECK(!store_log_read(0, &b) && store_log_read(1, &b) && !memcmp(&a, &b, sizeof a));
+  CHECK(store_log_add(&b)); CHECK(store_log_read(0, &b) && b.seq == n + 1);
+  /* both rings around several times: always the newest ones, a sector is free ahead */
+  for (k = 0; k < 10000; k++) { b.mah = k; if (!store_log_add(&b)) { bad++; break; } if (k % 997 == 0) { uint8_t id[3] = {0xEF, 0x40, 0x18}; uint32_t e = b.seq; store_test_reset(); store_init(id); CHECK(store_log_read(0, &b) && b.seq == e && b.mah == k); } }
+  CHECK(store_log_count() == 4032 && store_log_read(4031, &b) && b.mah == 10000 - 4032);
+  for (k = 0; k < 2100000; k++) { t.vbat_mv = (uint16_t)k; if (!store_trace_add(&t)) { bad++; break; } }
+  { uint8_t id[3] = {0xEF, 0x40, 0x18}; uint32_t e = store_trace_next(); store_test_reset(); store_init(id); CHECK(store_trace_next() == e && store_trace_read(e - 1, &t) && t.vbat_mv == (uint16_t)(k - 1) && store_trace_read(e - 980000, &t) && !store_trace_read(e - 1100000, &t)); }
+  /* smaller chips */
+  for (k = 0x14; k <= 0x17; k++) { uint8_t id[3] = {0xC8, 0x40, (uint8_t)k}; uint32_t i; memset(sim_nor, 0xFF, 0x1000000); memcpy(sim_nor, "IP2366J1", 8); store_test_reset(); store_init(id); for (i = 0; i < 300000; i++) if (!store_trace_add(&t)) break; CHECK(i == 300000 && store_trace_read(299999, &t)); for (i = 1U << k; i < 0x1000000; i++) if (sim_nor[i] != 0xFF) { bad++; printf("FAIL: wrote past a chip of %u\n", 1U << k); break; } }
+  printf(bad ? "%d checks failed\n" : "app: restart passed\n", bad); exit(bad != 0);
+}
+
+/* A full LiFePO4 battery with the charger left connected. The chip recharges by itself like the real one. */
+static int pulses;
+static void full(int mv) { sim_reg[0x31] = 0x35; sim_reg[0x33] = 0x86; sim_reg[0x34] = 0x90; measures(mv, 0, 20050, 0); }
+static void plugged(uint32_t s, int rest_mv)
+{
+  int mv = 13800, code; static const int level[] = {0, 50, 100, 200};
+  while (s--) {
+    code = sim_reg[8] >> 2 & 3;
+    if (code && mv < 14600 - 4 * level[code]) { pulses++; charge(); measures(14630, 1500, 20050, 1000); WAIT(8000); s = s > 8 ? s - 8 : 0; mv = 13900; }
+    mv = mv > rest_mv ? mv - 5 : rest_mv;
+    full(mv); WAIT(1000);
+  }
+}
+#define LEVEL (sim_reg[8] >> 2 & 3)
+static void rest_test(void)
+{
+  uint8_t was = g_app.s.chip.recharge, vset = g_app.s.chip.vset, stop; uint32_t n;
+  idle(); WAIT(5000); KEY(KEY_EVENT_S2_CLICK); g_app.s.chip.recharge = 0; sim_rx("C,SET,7,2"); WAIT(1500); CHECK(LEVEL == 3); stop = sim_reg[8] & 0xF3;
+  /* two hours full: not one recharge, "charged" stays, nothing in the history; the charger bit is not touched */
+  charge(); WAIT(120000); full(14630); WAIT(3000); CHECK(LEVEL == 0 && (sim_reg[8] & 0xF3) == stop && (sim_reg[0] & 1) && g_app.state == STATE_CHARGED); n = store_log_count();
+  pulses = 0; plugged(7200, 13360); printf("app: 2 h full with the charger: %d recharges\n", pulses); CHECK(pulses == 0 && LEVEL == 0 && g_app.state == STATE_CHARGED && g_app.percent == 100 && store_log_count() == n);
+  /* a setting changed meanwhile does not end it */
+  sim_rx("C,SET,7,1"); WAIT(1500); CHECK(LEVEL == 0 && g_app.s.chip.recharge == 1); sim_rx("C,SET,7,2"); WAIT(1500); CHECK(LEVEL == 0 && g_app.s.chip.recharge == 2);
+  /* unplugged: as before; plugged in again: charges and rests again */
+  idle(); WAIT(5000); CHECK(LEVEL == 3); charge(); WAIT(20000); CHECK(LEVEL == 3); full(14630); WAIT(3000); CHECK(LEVEL == 0);
+  /* a device instead of the charger */
+  discharge(); WAIT(5000); CHECK(LEVEL == 3); charge(); WAIT(5000); full(14630); WAIT(3000); CHECK(LEVEL == 0);
+  /* one bad reading does nothing, a really low battery is charged, once */
+  full(13100); WAIT(1000); full(13360); WAIT(3000); CHECK(LEVEL == 0); full(13150); WAIT(6000); CHECK(LEVEL == 3); WAIT(5000); CHECK(LEVEL == 3); pulses = 0; plugged(600, 13360); CHECK(pulses == 1 && LEVEL == 0);
+  /* a day: one recharge */
+  pulses = 0; plugged(86400 + 1200, 13360); printf("app: 24 h full with the charger: %d recharges\n", pulses); CHECK(pulses == 1 && LEVEL == 0);
+  /* unplugged while the chip does not answer: written when it wakes up */
+  sim_asleep = true; WAIT(5000); idle(); sim_asleep = false; WAIT(35000); CHECK(LEVEL == 3);
+  /* the chip restarts in the middle */
+  charge(); WAIT(3000); full(13900); WAIT(3000); CHECK(LEVEL == 0); sim_chip_reset(); full(13900); WAIT(3000); CHECK(safe() && LEVEL == 0); idle(); WAIT(5000); CHECK(LEVEL == 3);
+  /* Li-ion: the level of the menu stays */
+  g_app.s.chip.vset = 170; charge(); WAIT(3000); full(16700); WAIT(3000); CHECK(g_app.state == STATE_CHARGED && LEVEL == 3); idle(); WAIT(3000); g_app.s.chip.vset = vset; WAIT(3000); CHECK(safe());
+  sim_rx("C,SET,7,0"); WAIT(1500); { char b[16]; snprintf(b, sizeof b, "C,SET,7,%d", was); sim_rx(b); } charge(); WAIT(3000); CHECK(LEVEL == was + 1 && safe() && (sim_reg[0] & 1));
+}
+
 static void run(void)
 {
+  if (getenv("NOR")) { WAIT(1500); idle(); sim_asleep = false; WAIT(5000); restart_test(); }
   if (getenv("BOOTWAKE")) {
     /* EN is connected (see main): awake and with real values already in the first picture */
     CHECK(sim_pulses == 1 && !sim_asleep && g_app.known && g_app.state == STATE_STANDBY && safe() && sim_ms < 2000); shot("8-boot-wake");
@@ -131,6 +254,8 @@ static void run(void)
     WAIT(580000); CHECK(sim_esp); WAIT(20000); CHECK(!sim_esp);     /* 10 min after a start */
     printf(bad ? "%d checks failed\n" : "app: wake at power-up passed\n", bad); exit(bad != 0);
   }
+  /* the used memory chip is being erased, meanwhile everything works */
+  CHECK(store_state() == STORE_ERASING);
   /* chip silent after a battery cut: home with dashes, nothing made up */
   WAIT(1500); CHECK(sim_esp);
   CHECK(sim_light && g_app.screen == SCREEN_HOME && !g_app.known && g_app.state == STATE_ASLEEP);
@@ -151,7 +276,7 @@ static void run(void)
     shot(name("1-home-charge", uk));
     KEY(KEY_EVENT_S3_CLICK); shot(name("4-details", uk));
     KEY(KEY_EVENT_S3_CLICK); shot(name("5-graph", uk));
-    KEY(KEY_EVENT_S3_CLICK);
+    KEY(KEY_EVENT_S3_CLICK); CHECK(g_app.screen == SCREEN_HISTORY); shot(name("l-history", uk)); KEY(KEY_EVENT_S3_CLICK); CHECK(g_app.screen == SCREEN_HOME);
     sim_reg[0x31] = 0x35; WAIT(2000); shot(name("3-home-full", uk));
     idle(); WAIT(2000); shot(name("9-standby", uk));
     discharge(); WAIT(180000); WAKE(); shot(name("2-home-discharge", uk));
@@ -205,7 +330,7 @@ static void run(void)
     sim_down[0] = true; WAIT(6000); sim_down[0] = false; CHECK(g_app.edit_value > was + 400); sim_down[0] = true; WAIT(30000); sim_down[0] = false; CHECK(g_app.edit_value == 2500); shot("h-capacity-max");
     sim_down[2] = true; WAIT(30000); sim_down[2] = false; CHECK(g_app.edit_value == 10); KEY(KEY_EVENT_S2_LONG); CHECK(menu_get(&g_app.s, MENU_CAPACITY) == was); }
 
-  link_test(); wifi_test(); fan_test();
+  link_test(); wifi_test(); fan_test(); log_test(); rest_test();
   WAKE(); KEY(KEY_EVENT_S2_LONG);
   /* the screen goes off while charging, although it was left in the menu */
   CHECK(sim_light); WAIT(31000); CHECK(!sim_light);
@@ -261,6 +386,8 @@ void sim_step(void)
 int main(void)
 {
   sim_flash_init(); sim_chip_reset(); sim_asleep = true;
+  sim_nor = malloc(0x1000000); { int k; for (k = 0; k < 0x1000000; k++) sim_nor[k] = (uint8_t)(k * 37 >> 3); }     /* a used chip */
+  { FILE *f = getenv("NOR") ? fopen(getenv("NOR"), "rb") : NULL; if (f) { if (fread(sim_nor, 1, 0x1000000, f) != 0x1000000) exit(1); fclose(f); } }
   if (getenv("BOOTWAKE")) { sim_wakeable = true; idle(); }
   return app_main();
 }

@@ -27,6 +27,9 @@ extern int sim_lines[2];
 extern bool sim_wakeable;        /* EN is connected */
 extern int sim_pulses;
 extern bool sim_esp;             /* the ESP has power */
+extern uint8_t *sim_nor;         /* 16 MB of the journal */
+extern bool sim_nor_there;
+extern int sim_nor_erases;
 void sim_rx(const char *body);   /* "$" and the checksum are added */
 void sim_rx_raw(const char *text);
 #endif

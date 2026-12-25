@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define FW_VERSION "0.4.6-dev"
+#define FW_VERSION "0.5.1-dev"
 
 #define BOOT_FLASH_BASE 0x08000000UL
 #define APP_FLASH_BASE  0x08000800UL
