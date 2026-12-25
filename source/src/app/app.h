@@ -2,15 +2,19 @@
 #define APP_H
 
 #include "app_settings.h"
+#include "store.h"
 #include "sw6236.h"
 
 typedef enum {
   SCREEN_HOME = 0,
   SCREEN_DETAILS,
   SCREEN_GRAPH,
-  SCREEN_MENU,
+  SCREEN_HISTORY,
+  SCREEN_MENU,           /* from here on: not a page */
   SCREEN_ABOUT,
   SCREEN_RESET,
+  SCREEN_LOG,
+  SCREEN_RECORD,
   SCREEN_FAULT
 } screen_t;
 
@@ -74,7 +78,7 @@ typedef struct {
   int8_t session_dir;
 
   screen_t screen;
-  screen_t page;              /* home, details or graph */
+  screen_t page;              /* home, details, graph or history */
   uint8_t menu_index;
   uint8_t menu_top;
   bool editing;
@@ -90,6 +94,11 @@ typedef struct {
   uint8_t graph[GRAPH_POINTS];
   uint16_t graph_head;
   uint32_t graph_stamp;
+
+  uint16_t log_index;         /* selected in the history, 0 = the newest */
+  uint16_t log_top;
+  log_t record;               /* the opened one and its curve */
+  uint8_t curve[GRAPH_POINTS];
 } app_t;
 
 int16_t menu_get(const app_settings_t *s, uint8_t item);

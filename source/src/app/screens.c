@@ -1,4 +1,5 @@
 #include "app.h"
+#include "journal.h"
 #include "ui.h"
 #include "project_config.h"
 #include <string.h>
@@ -101,7 +102,7 @@ static void header(const char *title, uint16_t color, uint8_t page, const char *
   if (g_fan != 0U) end = (int16_t)(end - 21);
   ui_begin(0U, 0, 0, end, 22, C_BG);
   (void)ui_text(F_BOLD, 8, 16, LEFT, title, color);
-  for (i = 0U; i < 3U; ++i) ui_box((int16_t)(146 + 12 * i), 9, 5, 5, 2U, i == page ? C_TEAL : C_DIM);
+  for (i = 0U; i < 4U; ++i) ui_box((int16_t)(142 + 12 * i), 9, 5, 5, 2U, i == page ? C_TEAL : C_DIM);
   if (proto != 0) {
     int16_t w = (int16_t)(ui_width(F_BOLD, proto) + 12);
     int16_t right = end == 312 ? end : (int16_t)(end - 4);
@@ -407,6 +408,203 @@ static void menu(const app_t *app)
   }
 }
 
+/* ---- history ---- */
+
+static const char *fault_name(uint8_t bits)
+{
+  if (bits & FAULT_SETTINGS) return T("Settings not written", "Налаштування не записано"); /*H*/
+  if (bits & FAULT_SHORT) return T("Output short circuit", "Коротке замикання"); /*H*/
+  if (bits & FAULT_OVERLOAD) return T("Output overload", "Перевантаження виходу"); /*H*/
+  if (bits & FAULT_INPUT_OV) return T("Input voltage too high", "Зависока напруга входу"); /*H*/
+  return T("Charging took too long", "Заряд триває задовго"); /*H*/
+}
+
+/* "25.12 22:10" */
+static void put_date(char *p, uint32_t time)
+{
+  uint32_t days = time / 86400UL;
+  uint32_t minutes = time % 86400UL / 60UL;
+  uint32_t era;
+  uint32_t year;
+  uint32_t month;
+
+  if (time == 0U) {
+    (void)put_str(p, "--.--");
+    return;
+  }
+  days += 719468UL;                             /* from 1 March of the year 0 */
+  era = days % 146097UL;
+  year = (era - era / 1460UL + era / 36524UL - era / 146096UL) / 365UL;
+  days = era - (365UL * year + year / 4UL - year / 100UL);
+  month = (5UL * days + 2UL) / 153UL;
+  days = days - (153UL * month + 2UL) / 5UL + 1UL;
+  p = put_str(put_num(p, days, 2U, 0U), ".");
+  p = put_str(put_num(p, month < 10U ? month + 3U : month - 9U, 2U, 0U), " ");
+  p = put_str(put_num(p, minutes / 60UL, 1U, 0U), ":");
+  (void)put_num(p, minutes % 60UL, 2U, 0U);
+}
+
+static const char *record_name(const log_t *r, uint16_t *color)
+{
+  *color = r->type == LOG_CHARGE ? C_TEAL : (r->type == LOG_DISCHARGE ? C_ORANGE : C_RED);
+  if (r->type == LOG_FAULT) return fault_name(r->why);
+  return r->type == LOG_CHARGE ? T("Charge", "Заряд") : T("Discharge", "Розряд");
+}
+
+static void record_row(uint8_t slot, int16_t y, uint32_t back, bool selected)
+{
+  char date[16];
+  char value[16];
+  const char *name = "";
+  uint16_t color = C_GRAY;
+  log_t r;
+
+  date[0] = value[0] = '\0';
+  if (back < store_log_count()) {
+    if (store_log_read(back, &r)) {
+      put_date(date, r.time);
+      name = record_name(&r, &color);
+      if (r.type != LOG_FAULT) (void)put_amp_hours(value, r.mah);
+    } else {
+      (void)put_str(date, "--");
+    }
+  }
+  ui_begin(slot, 6, y, 308, 26, C_BG);
+  if (date[0] != '\0') ui_box(6, y, 308, 26, 6U, selected ? C_TEAL_BG : C_ROW);
+  (void)ui_text(F_TXT, 16, (int16_t)(y + 18), LEFT, date, C_LIGHT);
+  (void)ui_text(F_BOLD, 108, (int16_t)(y + 18), LEFT, name, color);
+  (void)ui_text(F_BOLD, 304, (int16_t)(y + 18), RIGHT, value, C_TEXT);
+  ui_end();
+}
+
+static void tile(uint8_t slot, int16_t x, int16_t w, const char *label, const char *value)
+{
+  ui_begin(slot, x, 25, w, 45, C_BG);
+  ui_box(x, 25, w, 45, 6U, C_ROW);
+  (void)ui_text(F_TXT, (int16_t)(x + w / 2), 41, CENTER, label, C_GRAY);
+  (void)ui_text(F_BOLD, (int16_t)(x + w / 2), 61, CENTER, value, C_LIGHT);
+  ui_end();
+}
+
+static void history(const app_t *app)
+{
+  char buf[16];
+  const char *note = "";
+  health_t h;
+  uint8_t i;
+
+  header(T("History", "Історія"), C_TEAL, 3U, protocol(app));
+  journal_health(app, &h);
+  (void)put_num(buf, h.cycles10, 1U, 1U);
+  tile(1U, 6, 98, T("Cycles", "Цикли"), buf);
+  if (h.measured_mah != 0U) (void)put_amp_hours(buf, h.measured_mah);
+  else (void)put_str(buf, "--");
+  tile(2U, 111, 98, T("Real capacity", "Ємність"), buf);
+  if (h.measured_mah != 0U) (void)put_str(put_num(buf, (h.measured_mah * 100UL + app->s.capacity_mah / 2UL) / app->s.capacity_mah, 1U, 0U), "%");
+  tile(3U, 216, 98, T("Of nominal", "Від номіналу"), buf);
+
+  if (!app->flash_ok || store_state() == STORE_NONE) note = T("No memory chip", "Немає мікросхеми пам'яті");
+  else if (store_state() == STORE_ERASING) note = T("Preparing the memory, up to 3 min", "Готую пам'ять, до 3 хвилин");
+  else if (store_log_count() == 0U) note = T("Nothing recorded yet", "Записів ще немає");
+  for (i = 0U; i < 3U; ++i) {
+    if (i == 1U && note[0] != '\0') {
+      ui_begin(5U, 6, 108, 308, 26, C_BG);
+      (void)ui_text(F_TXT, 160, 126, CENTER, note, C_GRAY);
+      ui_end();
+    } else {
+      record_row((uint8_t)(4U + i), (int16_t)(79 + 29 * i), i, false);
+    }
+  }
+}
+
+static void log_list(const app_t *app)
+{
+  char buf[24];
+  uint8_t i;
+
+  (void)put_num(put_str(put_num(buf, app->log_index + 1U, 1U, 0U), " / "), store_log_count(), 1U, 0U);
+  title(T("History", "Історія"), buf);
+  for (i = 0U; i < 5U; ++i) record_row((uint8_t)(1U + i), (int16_t)(25 + 29 * i), (uint32_t)app->log_top + i, app->log_top + i == app->log_index);
+}
+
+static void put_unit(char *p, uint32_t v, uint8_t dec, const char *unit)
+{
+  (void)put_str(put_num(p, v, 1U, dec), unit);
+}
+
+static void record(const app_t *app)
+{
+  const log_t *r = &app->record;
+  bool fault_rec = r->type == LOG_FAULT;
+  uint32_t ma = (uint32_t)(r->ibat_ma < 0 ? -r->ibat_ma : r->ibat_ma);
+  const char *label[4];
+  char value[4][16];
+  char date[16];
+  char scale[2][8];
+  char line[64];
+  char *p;
+  uint16_t color;
+  uint16_t i;
+  uint8_t top = 0U;
+  uint8_t full;
+
+  put_date(date, r->time);
+  ui_begin(0U, 0, 0, 320, 22, C_BG);
+  (void)record_name(r, &color);
+  (void)ui_text(F_BOLD, 8, 16, LEFT, record_name(r, &color), color);
+  (void)ui_text(F_TXT, 312, 16, RIGHT, date, C_GRAY);
+  ui_end();
+
+  if (fault_rec) {
+    label[0] = T("Battery", "АКБ");
+    label[1] = T("Current", "Струм");
+    label[2] = "USB-C";
+    label[3] = T("Board", "Плата");
+    put_unit(value[0], (r->vbat_mv + 5UL) / 10UL, 2U, T(" V", " В"));
+    put_unit(value[1], (ma + 5UL) / 10UL, 2U, T(" A", " А"));
+    put_unit(value[2], (r->vbus_mv + 5UL) / 10UL, 2U, T(" V", " В"));
+    put_temp(value[3], (int16_t)(r->t_board * 10), true);
+  } else {
+    label[0] = T("Time", "Час");
+    label[1] = T("Level, %", "Рівень, %");
+    label[2] = r->type == LOG_CHARGE ? T("Charged", "Залито") : T("Used", "Віддано");
+    label[3] = T("Energy", "Енергія");
+    (void)put_time(value[0], r->seconds / 60UL);
+    p = put_str(put_num(value[1], r->percent_from, 1U, 0U), "–");
+    (void)put_num(p, r->percent_to, 1U, 0U);
+    (void)put_amp_hours(value[2], r->mah);
+    if (r->mwh < 1000000UL) put_unit(value[3], (r->mwh + 50UL) / 100UL, 1U, T(" Wh", " Вт·г"));
+    else put_unit(value[3], (r->mwh + 500UL) / 1000UL, 0U, T(" Wh", " Вт·г"));
+  }
+  for (i = 0U; i < 4U; ++i) tile((uint8_t)(1U + i), (int16_t)(6 + 78 * i), 74, label[i], value[i]);
+
+  for (i = 0U; i < GRAPH_POINTS; ++i) if (app->curve[i] > top) top = app->curve[i];
+  full = top <= 20U ? 20U : (top <= 50U ? 50U : (top <= 100U ? 100U : (top <= 150U ? 150U : 250U)));
+  if (fault_rec) {
+    p = put_str(line, T("Power before it, ", "Потужність перед цим, "));
+    (void)put_time(p, (r->trace_count * 2UL + 30UL) / 60UL);
+  } else {
+    p = put_str(line, r->why == END_FULL ? T("Full", "Заряджено") : (r->why == END_EMPTY ? T("Empty", "Розряджено") :
+                (r->why == END_FAULT ? T("Fault", "Несправність") : T("Unplugged", "Від'єднано"))));
+    p = put_str(p, T(", up to ", ", до "));
+    p = put_str(put_num(p, (r->max_w10 + 5UL) / 10UL, 1U, 0U), T(" W", " Вт"));
+    p = put_str(p, ", ");
+    put_temp(p, (int16_t)(r->t_board * 10), true);
+  }
+  ui_begin(5U, 6, 73, 308, 19, C_BG);
+  (void)ui_text(F_TXT, 160, 87, CENTER, line, C_LIGHT);
+  ui_end();
+  ui_begin(6U, 0, 93, 320, 79, C_BG);
+  for (i = 0U; i < 2U; ++i) {
+    int16_t y = (int16_t)(99 + 66 * i);
+    (void)put_num(scale[i], i == 0U ? full : 0U, 1U, 0U);
+    ui_box(34, y, 278, 1, 0U, C_TRACK);
+    (void)ui_text(F_SMALL, 29, (int16_t)(y + 4), RIGHT, scale[i], C_GRAY);
+  }
+  ui_graph(34, 99, 278, 67, app->curve, 0U, full, r->seq);
+  ui_end();
+}
+
 /* ---- about, reset ---- */
 
 static void info_row(uint8_t i, const char *label, const char *value, uint16_t color)
@@ -482,26 +680,21 @@ static void reset_screen(void)
 
 static void fault(const app_t *app)
 {
-  const char *head;
+  const char *head = fault_name(app->faults);
   const char *line;
   char buf[64];
 
   if (app->faults & FAULT_SETTINGS) {
-    head = T("Settings not written", "Налаштування не записано"); /*H*/
     line = ip2366_charge_blocked() ? T("Charging is off. ", "Заряд вимкнено. ") : T("Unplug the charger! ", "Від'єднай зарядне! ");
     (void)put_str(put_str(buf, line), error_code(app->chip_err));
     line = buf;
   } else if (app->faults & FAULT_SHORT) {
-    head = T("Output short circuit", "Коротке замикання"); /*H*/
     line = T("Output is off. Remove the load.", "Вихід вимкнено. Від'єднай споживача.");
   } else if (app->faults & FAULT_OVERLOAD) {
-    head = T("Output overload", "Перевантаження виходу"); /*H*/
     line = T("Remove the load.", "Від'єднай споживача.");
   } else if (app->faults & FAULT_INPUT_OV) {
-    head = T("Input voltage too high", "Зависока напруга входу"); /*H*/
     line = T("Unplug the charger.", "Від'єднай зарядне.");
   } else {
-    head = T("Charging took too long", "Заряд триває задовго"); /*H*/
     line = T("The chip stopped it. Check the battery.", "Чип зупинив його. Перевір акумулятор.");
   }
   ui_begin(1U, 0, 10, 320, 90, C_RED_BG);
@@ -531,7 +724,10 @@ void screens_draw(const app_t *app)
     case SCREEN_HOME: home(app); break;
     case SCREEN_DETAILS: details(app); break;
     case SCREEN_GRAPH: graph(app); break;
+    case SCREEN_HISTORY: history(app); break;
     case SCREEN_MENU: menu(app); break;
+    case SCREEN_LOG: log_list(app); break;
+    case SCREEN_RECORD: record(app); break;
     case SCREEN_ABOUT: about(app); break;
     case SCREEN_RESET: reset_screen(); break;
     default: fault(app); break;

@@ -47,5 +47,8 @@ bool ip2366_clear_faults(void);
 /* Charging switched off by the user (from Home Assistant). Not stored: it is allowed again after a restart. */
 bool ip2366_allow_charge(bool allow);
 bool ip2366_charge_allowed(void);
+/* True: a full battery is left alone although its voltage falls below the recharge level. Not stored.
+   False when the chip did not take it; the next ip2366_apply() writes it then. */
+bool ip2366_rest(const ip2366_cfg_t *cfg, bool rest);
 
 #endif

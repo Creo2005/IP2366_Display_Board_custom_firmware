@@ -28,6 +28,7 @@ static bool g_blocked;       /* we switched charging off and saw it off */
 static bool g_incomplete;    /* a less important setting did not stick */
 static bool g_user_off;      /* the user switched charging off */
 static bool g_started;       /* applied at least once since power-up */
+static bool g_rest;          /* no recharging for now */
 
 void ip2366_cfg_defaults(ip2366_cfg_t *cfg)
 {
@@ -114,6 +115,12 @@ static bool set_bits(uint8_t reg, uint8_t mask, uint8_t value)
   return sw6236_read_reg(reg, &now) && (now & mask) == value;
 }
 
+static bool write_stop(const ip2366_cfg_t *cfg)
+{
+  /* recharge code 0: never, 1..3: 50/100/200 mV per cell below full */
+  return set_bits(REG_STOP, 0xFCU, (uint8_t)((cfg->stop << 4) | (g_rest ? 0U : (cfg->recharge + 1U) << 2)));
+}
+
 typedef enum { MATCH, MISMATCH, UNREADABLE } match_t;
 
 /* Only what makes charging dangerous when it is wrong. */
@@ -165,7 +172,7 @@ ip2366_err_t ip2366_apply(const ip2366_cfg_t *cfg)
   }
 
   ok = set_bits(REG_TRICKLE, 0xFFU, cfg->trickle);
-  ok = set_bits(REG_STOP, 0xFCU, (uint8_t)((cfg->stop << 4) | ((cfg->recharge + 1U) << 2))) && ok;
+  ok = write_stop(cfg) && ok;
   ok = set_bits(REG_LOW_BAT, 0xE0U, (uint8_t)(cfg->low_bat << 5)) && ok;
   ok = set_bits(REG_POWER, 0xE0U, (uint8_t)(cfg->power << 5)) && ok;
   ok = set_bits(REG_NTC, 0x80U, cfg->ntc_en ? 0x80U : 0U) && ok;
@@ -219,6 +226,12 @@ bool ip2366_allow_charge(bool allow)
   if (!was_off || g_failed || g_blocked || !g_started) return true;
   g_blocked = !set_bits(REG_CTL0, CTL0_CHARGER, CTL0_CHARGER);     /* the guard tries again */
   return !g_blocked;
+}
+
+bool ip2366_rest(const ip2366_cfg_t *cfg, bool rest)
+{
+  g_rest = rest;
+  return write_stop(cfg);
 }
 
 bool ip2366_clear_faults(void)

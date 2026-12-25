@@ -8,8 +8,8 @@ if [ "$1" = test ]; then
   C="src/common/ip2366_cfg.c src/common/app_settings.c src/common/sw6236.c src/common/thermistor.c"
   ( gcc $F test/test_restore.c test/sim.c $C -o "$OUT/restore" && "$OUT/restore" ) & a=$!
   ( gcc $F -DSIM -Dmain=app_main -c src/app/main.c -o "$OUT/main_sim.o" &&
-    gcc $F -DSIM test/test_app.c test/sim.c test/sim_board.c "$OUT/main_sim.o" src/app/screens.c src/app/ui.c src/app/link.c src/common/st7735.c $C -o "$OUT/app" &&
-    mkdir -p "$OUT/shots" && SHOTS="$OUT/shots" "$OUT/app" && BOOTWAKE=1 SHOTS="$OUT/shots" "$OUT/app" ) & b=$!
+    gcc $F -DSIM test/test_app.c test/sim.c test/sim_board.c "$OUT/main_sim.o" src/app/screens.c src/app/store.c src/app/journal.c src/app/ui.c src/app/link.c src/common/st7735.c $C -o "$OUT/app" &&
+    mkdir -p "$OUT/shots" && SHOTS="$OUT/shots" NOROUT="$OUT/nor.bin" "$OUT/app" && BOOTWAKE=1 SHOTS="$OUT/shots" "$OUT/app" && NOR="$OUT/nor.bin" "$OUT/app" ) & b=$!
   r=0; wait $a || r=1; wait $b || r=1
   exit $r
   exit

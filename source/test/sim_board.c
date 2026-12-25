@@ -75,7 +75,41 @@ bool sw6236_irq_is_high(void) { return sim_int; }
 void board_lcd_cs_set(bool h) { (void)h; }
 void board_lcd_reset_set(bool h) { (void)h; }
 void board_lcd_dc_set(bool d) { dc = d; }
-bool board_ext_flash_read_id(uint8_t id[3]) { id[0] = 0xEF; id[1] = 0x40; id[2] = 0x18; return true; }
+
+/* W25Q128: programming only clears bits, erasing takes time, everything but the status is refused meanwhile */
+#define NOR 0x1000000U
+uint8_t *sim_nor;
+bool sim_nor_there = true;
+int sim_nor_erases;
+static bool nor_on, nor_wel, nor_bad;
+static uint32_t nor_n, nor_at, nor_busy;
+static uint8_t nor_cmd, nor_page[256];
+static bool nor_wait(void) { return (int32_t)(sim_ms - nor_busy) < 0; }
+static void nor_fail(const char *t) { printf("FAIL: memory: %s, command %02X at %06X\n", t, nor_cmd, nor_at); exit(1); }
+bool board_ext_flash_read_id(uint8_t id[3]) { bool ok = sim_nor_there && !nor_wait(); id[0] = ok ? 0xEF : 0xFF; id[1] = ok ? 0x40 : 0xFF; id[2] = ok ? 0x18 : 0xFF; return ok; }
+void board_flash_select(bool on)
+{
+  if (on == nor_on) nor_fail("select twice");
+  nor_on = on;
+  if (on) { nor_n = 0; nor_bad = false; return; }
+  if (nor_bad || nor_n == 0) return;
+  if (nor_cmd == 6 && nor_n == 1) { nor_wel = true; return; }
+  if (nor_cmd == 2 || nor_cmd == 0x20 || nor_cmd == 0xC7) { if (!nor_wel) nor_fail("no write enable"); nor_wel = false; }
+  if (nor_cmd == 2) { uint32_t i, n = nor_n - 4; if (n > 256 || (nor_at & 255) + n > 256) nor_fail("page crossed");
+    for (i = 0; i < n; i++) { if (sim_nor[nor_at + i] != 0xFF) nor_fail("written twice"); sim_nor[nor_at + i] &= nor_page[i]; } nor_busy = sim_ms + 1; }
+  if (nor_cmd == 0x20) { if (nor_n != 4) nor_fail("address"); memset(sim_nor + (nor_at & ~4095U), 0xFF, 4096); sim_nor_erases++; nor_busy = sim_ms + 60; }
+  if (nor_cmd == 0xC7) { memset(sim_nor, 0xFF, NOR); nor_busy = sim_ms + 60000; }
+}
+uint8_t board_flash_transfer(uint8_t v)
+{
+  if (!nor_on) nor_fail("not selected");
+  if (++nor_n == 1) { nor_cmd = v; if (v != 5 && nor_wait()) nor_bad = true; if (nor_bad) nor_fail("used while busy"); nor_at = 0; return 0xFF; }
+  if (nor_cmd == 5) return nor_wait() ? 1 : 0;
+  if (nor_n <= 4) { nor_at = nor_at << 8 | v; if (nor_at >= NOR) nor_fail("address"); return 0xFF; }
+  if (nor_cmd == 3) { if (nor_at + nor_n - 5 >= NOR) nor_fail("end"); return sim_nor[nor_at + nor_n - 5]; }
+  if (nor_cmd == 2 && nor_n - 5 < 256) nor_page[nor_n - 5] = v;
+  return 0xFF;
+}
 uint16_t adc_read_pa0(void) { return 1825; }
 
 void board_spi_write8(uint8_t v)

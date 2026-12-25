@@ -1,5 +1,6 @@
 #include "app.h"
 #include "board.h"
+#include "journal.h"
 #include "link.h"
 #include "project_config.h"
 #include "st7735.h"
@@ -24,11 +25,17 @@
 #define WAKE_PAUSE_MS      2000U     /* two presses within 1 s switch it off */
 #define WAKE_READY_MS      150U      /* no I2C before that */
 #define MENU_HOME_MS       10000UL   /* no key in the settings: back to home */
+#define LOG_HOME_MS        60000UL   /* reading the history takes longer */
+#define MEMORY_AGAIN_MS    10000U    /* no answer: absent, or busy with its first erase */
+#define LOG_ROWS           5U
 #define LINK_STATE_MS      1000U
 #define LINK_SETTINGS_MS   10000U    /* and at once after a change */
 #define LINK_LOST_MS       12000U    /* the ESP reports every 5 s */
 #define WIFI_HOLD_MS       120000UL  /* nothing connected any more: time to report it */
 #define WIFI_KEY_MS        600000UL  /* after S2 and after a start: settings, updates */
+#define REST_CELL_MV       3300U     /* LiFePO4 at rest: about 70 % */
+#define REST_MAX_MS        86400000UL /* the board itself takes about 1 Ah a day */
+#define REST_END_SAMPLES   3U
 #define MAMS_PER_CMAH      36000L
 
 const uint16_t k_screen_off_s[SCREEN_OFF_STEPS] = {0U, 5U, 10U, 30U, 60U, 300U};
@@ -50,7 +57,8 @@ static struct {
   uint32_t repeat_ms;
   uint32_t capacity_cmah;
   uint32_t remaining_cmah;
-  uint32_t cycle_cmah;
+  int32_t cycle_cmah;       /* since full or empty, minus: discharged */
+  uint32_t memory_ms;
   uint32_t session_mams;    /* rest below 1 mAh */
   uint32_t session_mws;     /* rest below 1 mWh */
   uint32_t wake_ms;
@@ -58,6 +66,7 @@ static struct {
   uint32_t link_settings_ms;
   uint32_t link_heard_ms;
   uint32_t wifi_ms;
+  uint32_t rest_ms;
   uint32_t wifi_hold;       /* the ESP stays on that long after wifi_ms */
   int32_t rest_mams;
   int32_t avg_ma;
@@ -67,6 +76,7 @@ static struct {
   uint8_t port;             /* 0 nothing, 1 charger, 2 device */
   uint8_t no_vbus;          /* samples in a row with a device but no voltage */
   uint8_t low;              /* samples in a row at the lower limit */
+  uint8_t rest_end;         /* samples in a row that ask for charging again */
   uint8_t faults_seen;
   uint8_t faults_hidden;
   int8_t dir;
@@ -81,6 +91,8 @@ static struct {
   bool wake_used;
   bool dirty;
   bool apply_again;         /* a setting was changed while the chip was asleep */
+  bool resting;             /* full: the chip must not recharge */
+  bool rested;              /* this full battery had its rest */
   bool link_settings_due;
   bool wifi_on;
 } g;
@@ -203,13 +215,15 @@ static void gauge_init(void)
 static void gauge_end(bool full)
 {
   bool *was = full ? &g.was_empty : &g.was_full;
+  uint32_t run = (uint32_t)(full ? g.cycle_cmah : -g.cycle_cmah);      /* the wrong way round: huge */
 
-  if (*was && g.cycle_cmah > g.capacity_cmah / 2UL && g.cycle_cmah <= 25000000UL) {
-    g.capacity_cmah = g.cycle_cmah;
+  if (*was && run > g.capacity_cmah / 2UL && run <= 25000000UL) {
+    g.capacity_cmah = run;
     g_app.s.gauge_learned = 1U;
+    journal_measured((run + 50UL) / 100UL);
   }
   gauge_set(full ? 100U : 0U);
-  g.cycle_cmah = 0U;
+  g.cycle_cmah = 0;
   g.was_full = full;
   g.was_empty = !full;
 }
@@ -240,7 +254,7 @@ static void gauge_update(uint32_t elapsed_ms)
     if (left < 0) left = 0;
     if ((uint32_t)left > g.capacity_cmah) left = (int32_t)g.capacity_cmah;
     g.remaining_cmah = (uint32_t)left;
-    g.cycle_cmah += (uint32_t)(step < 0 ? -step : step);
+    g.cycle_cmah += step;
 
     if (g.avg_ma == 0) g.avg_ma = (int32_t)ma;
     else g.avg_ma += ((int32_t)ma - g.avg_ma) / 8;
@@ -273,7 +287,7 @@ static void save(void)
   g_app.s.gauge_capacity_mah = (g.capacity_cmah + 50UL) / 100UL;
   g_app.s.gauge_remaining_mah = (g.remaining_cmah + 50UL) / 100UL;
   if (g_app.s.gauge_remaining_mah > g_app.s.gauge_capacity_mah) g_app.s.gauge_remaining_mah = g_app.s.gauge_capacity_mah;
-  g_app.s.last_page = (uint8_t)g_app.page;
+  g_app.s.last_page = (uint8_t)(g_app.page == SCREEN_HISTORY ? SCREEN_HOME : g_app.page);
   (void)app_settings_save(&g_app.s);
   g.save_ms = millis();
 }
@@ -302,7 +316,7 @@ static bool store_value(uint8_t item, int16_t value)
       uint8_t percent = g_app.percent;
       g.capacity_cmah = g_app.s.capacity_mah * 100UL;
       g_app.s.gauge_learned = 0U;
-      g.cycle_cmah = 0U;
+      g.cycle_cmah = 0;
       g.was_full = g.was_empty = false;
       gauge_set(percent);
     }
@@ -325,7 +339,7 @@ static void factory_reset(void)
 {
   app_settings_defaults(&g_app.s);
   g.capacity_cmah = g_app.s.capacity_mah * 100UL;
-  g.cycle_cmah = 0U;
+  g.cycle_cmah = 0;
   g.was_full = g.was_empty = false;
   gauge_set(percent_from_voltage());
   g_app.page = SCREEN_HOME;
@@ -358,7 +372,7 @@ static void run_fan(uint32_t now)
 /* The icon in the header turns while the fan runs. */
 static void turn_fan_icon(uint32_t now)
 {
-  bool seen = g_app.screen <= SCREEN_GRAPH && g_app.faults == 0U;
+  bool seen = g_app.screen < SCREEN_MENU && g_app.faults == 0U;
 
   if (!g.fan_on) {
     if (g_app.fan == 0U) return;
@@ -398,7 +412,10 @@ static void find_faults(uint32_t now)
   g.faults_hidden &= bits;
   g_app.faults = (uint8_t)(bits & (g.faults_seen | FAULT_SETTINGS) & (uint8_t)~g.faults_hidden);   /* twice in a row */
   g.faults_seen = bits;
-  if (g_app.faults & (uint8_t)~shown) screen_on(now);
+  if (g_app.faults & (uint8_t)~shown) {
+    screen_on(now);
+    journal_fault(&g_app, now, g_app.faults);
+  }
 }
 
 static void find_state(uint32_t now)
@@ -439,6 +456,30 @@ static void find_state(uint32_t now)
     g.port = port;
     if (dir != 0 || !(in || out)) g.plugged = in || out;
   }
+}
+
+/* LiFePO4 falls below every recharge level of the chip within a minute after the charge, and the chip
+   would start again and again. So a full battery rests until the charger is replugged, the voltage is
+   really low or a day has passed. */
+static void run_rest(uint32_t now)
+{
+  bool full = g_app.state == STATE_CHARGED;
+  bool rest = g.resting;
+
+  if (!rest) {
+    if (!full) g.rested = false;
+    else if (!g.rested && is_lifepo()) rest = true;
+    g.rest_ms = now;
+    g.rest_end = 0U;
+  } else if (full && is_lifepo() && g_app.m.vbat_mv >= (uint32_t)g_app.s.chip.cells * REST_CELL_MV && now - g.rest_ms < REST_MAX_MS) {
+    g.rest_end = 0U;
+  } else if (++g.rest_end >= REST_END_SAMPLES) {
+    rest = false;
+  }
+  if (rest == g.resting) return;
+  g.resting = rest;
+  g.rested = true;
+  if (!ip2366_rest(&g_app.s.chip, rest)) g.apply_again = true;
 }
 
 static void add_to_graph(uint32_t elapsed_ms)
@@ -502,6 +543,8 @@ static void sample(uint32_t now)
   g_app.power_mw = (uint32_t)m->vbat_mv * m->ibat_ma / 1000UL;
   if (g_app.known) gauge_update(elapsed);
   add_to_graph(elapsed);
+  if (g_app.known) journal_sample(&g_app, now, elapsed, g.dir, m->online && (input_active(m) || output_active(m)), g.low >= 5U);
+  run_rest(now);
   find_faults(now);
 
   if (g_app.known && now - g.save_ms >= (g.dir != 0 ? SAVE_BUSY_MS : SAVE_IDLE_MS)) save();
@@ -580,6 +623,7 @@ static void link_command(const link_msg_t *c)
   if (strcmp(c->name, "N") == 0 && c->count >= 1U) {
     g.link_heard_ms = millis();
     if (g_app.wifi != (uint8_t)c->arg[0]) g.dirty = true;
+    if (c->count >= 3U && c->arg[2] > 0) journal_clock((uint32_t)c->arg[2], g.link_heard_ms);
     g_app.wifi = c->arg[0] >= 0 && c->arg[0] <= 2 ? (uint8_t)c->arg[0] : 0U;
   } else if (strcmp(c->name, "CCHG") == 0 && c->count == 1U) {
     (void)ip2366_allow_charge(c->arg[0] != 0);
@@ -687,6 +731,34 @@ static void step_key(bool upper)
   else move_menu(upper ? -1 : 1);
 }
 
+static void open_record(void)
+{
+  if (!store_log_read(g_app.log_index, &g_app.record)) return;
+  journal_curve(&g_app.record, g_app.curve, GRAPH_POINTS);
+  g_app.screen = SCREEN_RECORD;
+}
+
+static void move_log(int8_t step)
+{
+  int32_t count = (int32_t)store_log_count();
+  int32_t i = (int32_t)g_app.log_index + step;
+  int32_t top;
+
+  if (i < 0 || i >= count) return;
+  g_app.log_index = (uint16_t)i;
+  top = i - 2;
+  if (top > count - (int32_t)LOG_ROWS) top = count - (int32_t)LOG_ROWS;
+  g_app.log_top = (uint16_t)(top < 0 ? 0 : top);
+}
+
+static void log_key(key_event_t evt)
+{
+  if (evt == KEY_EVENT_S1_CLICK) move_log(-1);
+  else if (evt == KEY_EVENT_S3_CLICK) move_log(1);
+  else if (evt == KEY_EVENT_S2_LONG) go_home();
+  else open_record();
+}
+
 static void menu_key(key_event_t evt)
 {
   g_app.write_failed = false;
@@ -723,15 +795,31 @@ static void handle_key(key_event_t evt)
     case SCREEN_HOME:
     case SCREEN_DETAILS:
     case SCREEN_GRAPH:
+    case SCREEN_HISTORY:
       if (evt == KEY_EVENT_S2_CLICK) keep_wifi(WIFI_KEY_MS);
       if (evt == KEY_EVENT_S2_LONG) g_app.screen = SCREEN_MENU;
+      else if (evt == KEY_EVENT_S2_CLICK && g_app.screen == SCREEN_HISTORY && store_log_count() != 0U) {
+        g_app.log_index = g_app.log_top = 0U;
+        g_app.screen = SCREEN_LOG;
+      }
       else if (evt == KEY_EVENT_S2_CLICK && (g_app.state == STATE_ASLEEP || g_app.state == STATE_NO_OUTPUT)) start_wake(millis());
-      else if (evt == KEY_EVENT_S1_CLICK) g_app.screen = g_app.screen == SCREEN_HOME ? SCREEN_GRAPH : (screen_t)(g_app.screen - 1);
-      else if (evt == KEY_EVENT_S3_CLICK) g_app.screen = g_app.screen == SCREEN_GRAPH ? SCREEN_HOME : (screen_t)(g_app.screen + 1);
-      if (g_app.screen <= SCREEN_GRAPH) g_app.page = g_app.screen;
+      else if (evt == KEY_EVENT_S1_CLICK) g_app.screen = g_app.screen == SCREEN_HOME ? SCREEN_HISTORY : (screen_t)(g_app.screen - 1);
+      else if (evt == KEY_EVENT_S3_CLICK) g_app.screen = g_app.screen == SCREEN_HISTORY ? SCREEN_HOME : (screen_t)(g_app.screen + 1);
+      if (g_app.screen < SCREEN_MENU) g_app.page = g_app.screen;
       break;
     case SCREEN_MENU:
       menu_key(evt);
+      break;
+    case SCREEN_LOG:
+      log_key(evt);
+      break;
+    case SCREEN_RECORD:
+      if (evt == KEY_EVENT_S2_LONG) go_home();
+      else if (evt == KEY_EVENT_S2_CLICK) g_app.screen = SCREEN_LOG;
+      else {                          /* the next one without going back */
+        move_log(evt == KEY_EVENT_S1_CLICK ? -1 : 1);
+        open_record();
+      }
       break;
     case SCREEN_RESET:
       if (evt == KEY_EVENT_S2_LONG) {
@@ -752,15 +840,39 @@ static void repeat_key(uint32_t now)
 {
   uint8_t key = key_is_pressed(KEY_ID_S3) ? 2U : (key_is_pressed(KEY_ID_S1) ? 1U : 0U);
 
-  if (g_app.screen != SCREEN_MENU || g_app.faults != 0U) key = 0U;
+  if ((g_app.screen != SCREEN_MENU && g_app.screen != SCREEN_LOG) || g_app.faults != 0U) key = 0U;
   if (key != g.repeat_key) {
     g.repeat_key = key;
     g.repeats = 0U;
     g.repeat_ms = now + 450U;
   } else if (key != 0U && (int32_t)(now - g.repeat_ms) >= 0) {
     if (g.repeats < 255U) g.repeats++;
-    step_key(key == 1U);
+    if (g_app.screen == SCREEN_LOG) move_log(key == 1U ? -1 : 1);
+    else step_key(key == 1U);
     g.repeat_ms = now + (g_app.editing ? 80U : 140U);
+    g.dirty = true;
+  }
+}
+
+/* ---- memory for the history ---- */
+
+static void open_memory(void)
+{
+  g.memory_ms = millis();
+  g_app.flash_ok = board_ext_flash_read_id(g_app.flash_id);
+  if (!g_app.flash_ok) return;
+  store_init(g_app.flash_id);
+  if (store_state() == STORE_READY) journal_open();
+}
+
+static void run_memory(uint32_t now)
+{
+  if (!g_app.flash_ok) {
+    if (now - g.memory_ms >= MEMORY_AGAIN_MS) open_memory();
+  } else if (store_state() == STORE_ERASING && now - g.memory_ms >= 1000U) {
+    g.memory_ms = now;
+    store_run();
+    if (store_state() == STORE_READY) journal_open();
     g.dirty = true;
   }
 }
@@ -810,8 +922,6 @@ int main(void)
   keys_init();
   board_uart_init();
   keep_wifi(WIFI_KEY_MS);
-  g_app.flash_ok = board_ext_flash_read_id(g_app.flash_id);
-
   g_app.page = (screen_t)g_app.s.last_page;
   g_app.screen = g_app.page;
   now = millis();
@@ -827,6 +937,7 @@ int main(void)
   }
   draw();
   backlight_set(true);
+  open_memory();
   g.activity_ms = millis();
 
   while (1) {
@@ -869,7 +980,8 @@ int main(void)
     run_wifi();
     now = millis();
     run_link(now);
-    if (g_app.screen >= SCREEN_MENU && now - g.activity_ms >= MENU_HOME_MS) go_home();
+    run_memory(now);
+    if (g_app.screen >= SCREEN_MENU && now - g.activity_ms >= (g_app.screen >= SCREEN_LOG ? LOG_HOME_MS : MENU_HOME_MS)) go_home();
     if (!g.dark && g_app.s.screen_off != 0U && now - g.activity_ms >= k_screen_off_s[g_app.s.screen_off] * 1000UL) {
       g_app.editing = false;
       st7735_sleep();
