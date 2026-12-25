@@ -17,6 +17,7 @@
 #define SAVE_BUSY_MS       300000UL  /* the charge counter wears the flash page */
 #define SAVE_IDLE_MS       60000UL
 #define FAN_MIN_MS         10000UL
+#define FAN_PICTURE_MS     100U
 #define OUTPUT_MIN_MV      2000U     /* less on USB-C: the output is off */
 #define OUTPUT_SAMPLES     4U        /* it needs a moment to start */
 #define WAKE_PULSE_MS      500U      /* the chip takes 0.1..2 s as a short press */
@@ -43,6 +44,7 @@ static struct {
   uint32_t save_ms;
   uint32_t retry_ms;
   uint32_t fan_ms;
+  uint32_t fan_picture_ms;
   uint32_t graph_ms;
   uint32_t graph_sum;       /* W * ms */
   uint32_t repeat_ms;
@@ -351,6 +353,22 @@ static void run_fan(uint32_t now)
     g.fan_on = run;
     fan_set(run);
   }
+}
+
+/* The icon in the header turns while the fan runs. */
+static void turn_fan_icon(uint32_t now)
+{
+  bool seen = g_app.screen <= SCREEN_GRAPH && g_app.faults == 0U;
+
+  if (!g.fan_on) {
+    if (g_app.fan == 0U) return;
+    g_app.fan = 0U;
+  } else {
+    if (now - g.fan_picture_ms < FAN_PICTURE_MS) return;
+    g.fan_picture_ms = now;
+    g_app.fan = (uint8_t)(g_app.fan % FAN_PICTURES + 1U);
+  }
+  if (seen) g.dirty = true;
 }
 
 static void screen_on(uint32_t now)
@@ -860,6 +878,7 @@ int main(void)
     if (g.dark) {
       __WFI();                        /* until the next tick */
     } else {
+      turn_fan_icon(now);
       if (g.dirty) {
         g.dirty = false;
         draw();

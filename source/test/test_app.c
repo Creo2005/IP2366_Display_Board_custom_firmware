@@ -101,6 +101,27 @@ static void wifi_test(void)
   idle(); WAIT(130000); CHECK(!sim_esp); sim_wakeable = false; charge(); WAIT(2000);
 }
 
+/* The fan icon: turns while the fan runs, next to the other marks, and leaves nothing behind */
+static void fan_test(void)
+{
+  static uint16_t before[22][320]; int k, seen = 0, c; uint32_t b; uint8_t on = g_app.s.fan_on_temp_c, off = g_app.s.fan_off_temp_c;
+  extern bool sim_fan;
+  for (c = 0; c < 4; c++) {        /* Wi-Fi and the PD mark, with and without */
+    if (c & 1) charge(); else idle();
+    WAKE(); WAIT(1500); g_app.wifi = 0; if (c & 2) sim_rx("N,2,-61,0"); WAIT(1000); CHECK(!sim_fan && g_app.fan == 0 && g_app.wifi == (c & 2)); memcpy(before, sim_fb, sizeof before);
+    b = sim_bytes; WAIT(2000); b = sim_bytes - b; k = (int)b; g_app.s.fan_on_temp_c = g_app.s.fan_off_temp_c = 0; WAIT(1000); CHECK(sim_fan && memcmp(before, sim_fb, sizeof before));
+    for (k = 0; k < 10; k++) { WAIT(100); seen |= 1 << g_app.fan; }
+    CHECK(seen == 0x1E); { char s[24]; snprintf(s, sizeof s, "k-fan%d", c); shot(s); }
+    if (c == 3) { b = sim_bytes; WAIT(2000); printf("app: turning fan, %u bytes per second to the panel\n", (sim_bytes - b) / 2); }
+    g_app.s.fan_on_temp_c = on; g_app.s.fan_off_temp_c = off; if (c & 2) sim_rx("N,2,-61,0"); WAIT(6000); if (c & 2) sim_rx("N,2,-61,0"); WAIT(6000); WAKE(); if (c & 2) sim_rx("N,2,-61,0"); WAIT(1000);
+    CHECK(!sim_fan && g_app.fan == 0 && !memcmp(before, sim_fb, sizeof before));
+  }
+  for (k = 0; k < 3; k++) { g_app.s.fan_on_temp_c = g_app.s.fan_off_temp_c = 0; WAKE(); WAIT(500); { char s[24]; snprintf(s, sizeof s, "k-fan-page%d", k); shot(s); } KEY(KEY_EVENT_S3_CLICK); }
+  /* in the menu it does not repaint anything */
+  KEY(KEY_EVENT_S2_LONG); WAIT(500); b = sim_bytes; WAIT(3000); CHECK(sim_bytes == b); KEY(KEY_EVENT_S2_LONG);
+  g_app.s.fan_on_temp_c = on; g_app.s.fan_off_temp_c = off; WAIT(14000); CHECK(!sim_fan); charge(); WAIT(2000);
+}
+
 static void run(void)
 {
   if (getenv("BOOTWAKE")) {
@@ -184,7 +205,7 @@ static void run(void)
     sim_down[0] = true; WAIT(6000); sim_down[0] = false; CHECK(g_app.edit_value > was + 400); sim_down[0] = true; WAIT(30000); sim_down[0] = false; CHECK(g_app.edit_value == 2500); shot("h-capacity-max");
     sim_down[2] = true; WAIT(30000); sim_down[2] = false; CHECK(g_app.edit_value == 10); KEY(KEY_EVENT_S2_LONG); CHECK(menu_get(&g_app.s, MENU_CAPACITY) == was); }
 
-  link_test(); wifi_test();
+  link_test(); wifi_test(); fan_test();
   WAKE(); KEY(KEY_EVENT_S2_LONG);
   /* the screen goes off while charging, although it was left in the menu */
   CHECK(sim_light); WAIT(31000); CHECK(!sim_light);

@@ -57,6 +57,7 @@ typedef enum {
 #define FAULT_TIMEOUT  0x08U
 #define FAULT_SETTINGS 0x10U
 
+#define FAN_PICTURES 4U       /* a third of a turn, there are three blades */
 #define GRAPH_POINTS 278U     /* one per pixel, 30 minutes together */
 
 typedef struct {
@@ -84,6 +85,7 @@ typedef struct {
   uint8_t flash_id[3];
   bool flash_ok;
   uint8_t wifi;               /* 0 none, 1 Wi-Fi, 2 Home Assistant */
+  uint8_t fan;                /* 0 off, 1..FAN_PICTURES the picture of the turning fan */
 
   uint8_t graph[GRAPH_POINTS];
   uint16_t graph_head;

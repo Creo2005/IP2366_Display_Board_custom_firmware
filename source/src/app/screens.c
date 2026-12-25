@@ -9,6 +9,7 @@
 
 static bool g_uk;
 static uint8_t g_wifi;
+static uint8_t g_fan;
 static uint8_t g_screen = 0xFFU;
 static uint8_t g_lang = 0xFFU;
 
@@ -95,17 +96,24 @@ static const char *protocol(const app_t *app)
 static void header(const char *title, uint16_t color, uint8_t page, const char *proto)
 {
   uint8_t i;
+  int16_t end = g_wifi != 0U ? 292 : 312;       /* the icons start here */
 
-  ui_begin(0U, 0, 0, 320, 22, C_BG);
+  if (g_fan != 0U) end = (int16_t)(end - 21);
+  ui_begin(0U, 0, 0, end, 22, C_BG);
   (void)ui_text(F_BOLD, 8, 16, LEFT, title, color);
   for (i = 0U; i < 3U; ++i) ui_box((int16_t)(146 + 12 * i), 9, 5, 5, 2U, i == page ? C_TEAL : C_DIM);
-  if (g_wifi != 0U) ui_icon('w', 295, 4, g_wifi == 2U ? C_TEAL : C_GRAY);
   if (proto != 0) {
     int16_t w = (int16_t)(ui_width(F_BOLD, proto) + 12);
-    int16_t right = g_wifi != 0U ? 288 : 312;
+    int16_t right = end == 312 ? end : (int16_t)(end - 4);
     ui_box((int16_t)(right - w), 2, w, 18, 5U, C_TRACK);
     (void)ui_text(F_BOLD, (int16_t)(right - 6), 16, RIGHT, proto, C_TEAL);
   }
+  ui_end();
+
+  /* a part of its own: the fan turns without repainting the rest */
+  ui_begin(15U, end, 0, (int16_t)(320 - end), 22, C_BG);
+  if (g_fan != 0U) ui_icon((char)('0' + g_fan), (int16_t)(end + 1), 2, C_TEAL);
+  if (g_wifi != 0U) ui_icon('w', 295, 4, g_wifi == 2U ? C_TEAL : C_GRAY);
   ui_end();
 }
 
@@ -518,6 +526,7 @@ void screens_draw(const app_t *app)
   }
   g_uk = app->s.language != 0U;
   g_wifi = app->wifi;
+  g_fan = app->fan;
   switch (app->screen) {
     case SCREEN_HOME: home(app); break;
     case SCREEN_DETAILS: details(app); break;

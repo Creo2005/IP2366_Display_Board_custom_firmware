@@ -137,6 +137,7 @@ void ui_begin(uint8_t slot, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t
   g_count = 0U;
   g_hash = 2166136261UL;
   hash(bg);
+  hash(((uint32_t)(uint16_t)x << 16) | (uint16_t)w);
 }
 
 static void add(uint8_t kind, uint8_t font, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color, uint16_t head, const void *data)
@@ -186,7 +187,8 @@ void ui_box(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t radius, uint16_t
 
 void ui_icon(char icon, int16_t x, int16_t y, uint16_t color)
 {
-  static char text[2];
+  static char buf[2][2];               /* two icons side by side in one part */
+  char *text = buf[g_count & 1U];
 
   text[0] = icon;
   add(ITEM_TEXT, F_ICON, x, y, 0, 0, color, 0U, text);

@@ -34,9 +34,9 @@ Work in progress, use at your own risk.
 | Display board | JTYJ-2366-TFT V1.3, 1.47", 320×172 |
 | Power board | IP2366 revision D (the version **with** I²C) |
 | Battery | 4S LiFePO4 |
-| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates, Wi-Fi power saving |
+| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates, Wi-Fi power saving, fan (start and stop temperature lowered for the test) |
 | Checked only in simulation | fault screens |
-| Not checked | fan control, other cell counts, the 0.96" board |
+| Not checked | other cell counts, the 0.96" board |
 
 The 0.96" board has a different screen, do not flash this firmware to it.
 
@@ -243,6 +243,16 @@ If the screen is dark, the first press only lights it, so press S2 twice. While 
 The entity names are in English. The update card, the script messages and the comments in the ESPHome config are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
 
 If you flash the board with an SWD programmer, the same firmware works without the ESP, just without Wi-Fi.
+
+## Fan (optional)
+
+The board has two pads for a 5 V fan. They are next to the small coil marked 6R8.
+
+- **Plus (red)** goes to the square pad, **minus (black)** to the round one.
+- The fan starts at 60 °C and stops at 50 °C. Both temperatures can be changed in the menu or in Home Assistant.
+- While it runs, a small fan turns in the top right corner of the screen.
+
+Tested with a 50×50×10 mm fan, 5 V, 0.22 A: 4.83 V at the fan, the 5 V converter stayed below 40 °C (no charging, room temperature).
 
 ## Wake-up without a charger (optional)
 

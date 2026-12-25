@@ -30,7 +30,15 @@ for n,size,wt,cs in FONTS:
         put(ord(ch),w,h,x,y,a,px)
     print(n,len(G)-first[-1],'glyphs',len(bits)-z+10*(len(G)-first[-1]),'bytes')
 first.append(len(G))
-for name,(w,h,px) in json.load(open(os.path.join(HERE,'icons.json'))).items():put(ord(name),w,h,0,0,w,px)   # warning, Wi-Fi
+def fan(turn,n=17,k=8):                                # three swept blades and a hub
+    def inside(x,y):
+        r=math.hypot(x,y)
+        return r<1.7 or 2.6<r<8.4 and (math.degrees(math.atan2(y,x))-turn-9*r)%120<30+4.5*r
+    c=n*k/2-.5
+    return [round(15*sum(inside((x*k+i-c)/k,(y*k+j-c)/k) for i in range(k) for j in range(k))/k/k) for y in range(n) for x in range(n)]
+icons={ord(k):v for k,v in json.load(open(os.path.join(HERE,'icons.json'))).items()}   # warning, Wi-Fi
+icons.update((ord('1')+i,(17,17,fan(30*i))) for i in range(4))                     # the turning fan
+for c,(w,h,px) in sorted(icons.items()):put(c,w,h,0,0,w,px)
 first.append(len(G));assert len(bits)<65536
 mid=65.5*16
 dial=[(round(mid*math.cos(math.radians(140+2.6*p))),round(mid*math.sin(math.radians(140+2.6*p)))) for p in range(101)]
