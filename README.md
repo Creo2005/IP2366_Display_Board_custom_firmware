@@ -34,9 +34,9 @@ Work in progress, use at your own risk.
 | Display board | JTYJ-2366-TFT V1.3, 1.47", 320×172 |
 | Power board | IP2366 revision D (the version **with** I²C) |
 | Battery | 4S LiFePO4 |
-| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates |
+| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates, Wi-Fi power saving |
 | Checked only in simulation | fault screens |
-| Not checked | Wi-Fi power saving (tested in simulation only), fan control, other cell counts, the 0.96" board |
+| Not checked | fan control, other cell counts, the 0.96" board |
 
 The 0.96" board has a different screen, do not flash this firmware to it.
 
