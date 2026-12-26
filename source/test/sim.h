@@ -19,6 +19,8 @@ extern bool sim_int;
 extern int sim_key;              /* event to deliver */
 extern bool sim_down[3];
 extern bool sim_light, sim_fan;
+extern uint16_t sim_adc;         /* the thermistor of the display board */
+extern int sim_noise;            /* 1: single conversions are wrong, 2: also whole samples */
 extern uint16_t sim_fb[172][320];
 extern uint16_t sim_lit[172][320];   /* what was on the panel when the light came on */
 extern uint32_t sim_bytes;       /* sent to the panel */

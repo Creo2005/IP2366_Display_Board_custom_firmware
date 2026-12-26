@@ -110,7 +110,21 @@ uint8_t board_flash_transfer(uint8_t v)
   if (nor_cmd == 2 && nor_n - 5 < 256) nor_page[nor_n - 5] = v;
   return 0xFF;
 }
-uint16_t adc_read_pa0(void) { return 1825; }
+uint16_t sim_adc = 1825;         /* 30 C */
+int sim_noise;
+uint16_t adc_read_pa0(void)
+{
+  static uint32_t r = 1;
+  r = r * 1103515245U + 12345U;
+  if (sim_noise && (r >> 16) % 100 < 15) return r >> 30 ? 600 : 3300;
+  if (sim_noise > 1) {             /* as recorded on the board: one sample in ten is off, one in a hundred is above 60 C */
+    uint32_t h = (sim_ms ^ sim_ms >> 7) * 2654435761U >> 8;
+    if (h % 100 == 0) return 600;
+    if (h % 100 < 5) return 1600;
+    if (h % 100 < 10) return 2500;
+  }
+  return sim_adc;
+}
 
 void board_spi_write8(uint8_t v)
 {

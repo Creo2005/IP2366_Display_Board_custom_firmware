@@ -19,6 +19,8 @@
 #define SAVE_IDLE_MS       60000UL
 #define FAN_MIN_MS         10000UL
 #define FAN_PICTURE_MS     100U
+#define NTC_BURST          9U        /* conversions in a row, 0.4 ms */
+#define NTC_KEPT           5U        /* samples */
 #define OUTPUT_MIN_MV      2000U     /* less on USB-C: the output is off */
 #define OUTPUT_SAMPLES     4U        /* it needs a moment to start */
 #define WAKE_PULSE_MS      500U      /* the chip takes 0.1..2 s as a short press */
@@ -83,7 +85,7 @@ static struct {
   bool plugged;
   bool fan_on;
   bool was_full;
-  bool was_empty;
+  bool near_empty;          /* the last sample: a load and the voltage at the lower limit */
   bool dark;
   bool showing;             /* the panel is awake, light it after the next picture */
   bool swallow_key;
@@ -211,13 +213,13 @@ static void gauge_init(void)
   if (!g_app.s.gauge_learned && g_app.s.gauge_remaining_mah == 0U) gauge_set(percent_from_voltage());
 }
 
-/* Full or empty reached. The capacity is learned from a whole run between the two. */
+/* Full or empty reached. The capacity is learned from a whole run down only: a charge takes about 10 % more
+   than the battery gives back. */
 static void gauge_end(bool full)
 {
-  bool *was = full ? &g.was_empty : &g.was_full;
-  uint32_t run = (uint32_t)(full ? g.cycle_cmah : -g.cycle_cmah);      /* the wrong way round: huge */
+  uint32_t run = (uint32_t)-g.cycle_cmah;      /* the wrong way round: huge */
 
-  if (*was && run > g.capacity_cmah / 2UL && run <= 25000000UL) {
+  if (!full && g.was_full && run > g.capacity_cmah / 2UL && run <= 25000000UL) {
     g.capacity_cmah = run;
     g_app.s.gauge_learned = 1U;
     journal_measured((run + 50UL) / 100UL);
@@ -225,7 +227,6 @@ static void gauge_end(bool full)
   gauge_set(full ? 100U : 0U);
   g.cycle_cmah = 0;
   g.was_full = full;
-  g.was_empty = !full;
 }
 
 static void gauge_update(uint32_t elapsed_ms)
@@ -235,6 +236,8 @@ static void gauge_update(uint32_t elapsed_ms)
   int32_t mams;
   int32_t step;
   int32_t left;
+  int32_t top = (int32_t)(g.capacity_cmah / 100UL * 99UL);     /* 100 % only when the chip says full */
+  uint32_t limit = g_app.s.chip.cells * (2500UL + 100UL * g_app.s.chip.low_bat);
 
   if (g.dir != 0 && ma < 30000UL) {
     if (elapsed_ms > 60000UL) elapsed_ms = 60000UL;     /* keeps the products inside 32 bits */
@@ -252,7 +255,7 @@ static void gauge_update(uint32_t elapsed_ms)
     g.rest_mams %= MAMS_PER_CMAH;
     left = (int32_t)g.remaining_cmah + step;
     if (left < 0) left = 0;
-    if ((uint32_t)left > g.capacity_cmah) left = (int32_t)g.capacity_cmah;
+    if (step > 0 && left > top) left = (int32_t)g.remaining_cmah > top ? (int32_t)g.remaining_cmah : top;
     g.remaining_cmah = (uint32_t)left;
     g.cycle_cmah += step;
 
@@ -262,11 +265,13 @@ static void gauge_update(uint32_t elapsed_ms)
     g.avg_ma = 0;
   }
 
-  if (g.dir < 0 && m->vbat_mv != 0U && m->vbat_mv / g_app.s.chip.cells <= 2500U + 100U * g_app.s.chip.low_bat) {
+  if (g.dir < 0 && m->vbat_mv != 0U && m->vbat_mv <= limit) {
     if (g.low < 5U) g.low++;            /* a short dip under load is not an empty battery */
   } else {
     g.low = 0U;
   }
+  if (g.near_empty && g.dir <= 0 && ma < 50U) g.low = 5U;     /* the chip was faster and switched the output off */
+  g.near_empty = g.dir < 0 && ma >= 300U && m->vbat_mv != 0U && m->vbat_mv <= limit + g_app.s.chip.cells * 15UL;
   if (battery_full(m) && input_active(m)) gauge_end(true);
   else if (g.low >= 5U) gauge_end(false);
 
@@ -317,7 +322,7 @@ static bool store_value(uint8_t item, int16_t value)
       g.capacity_cmah = g_app.s.capacity_mah * 100UL;
       g_app.s.gauge_learned = 0U;
       g.cycle_cmah = 0;
-      g.was_full = g.was_empty = false;
+      g.was_full = false;
       gauge_set(percent);
     }
     save();
@@ -340,7 +345,7 @@ static void factory_reset(void)
   app_settings_defaults(&g_app.s);
   g.capacity_cmah = g_app.s.capacity_mah * 100UL;
   g.cycle_cmah = 0;
-  g.was_full = g.was_empty = false;
+  g.was_full = false;
   gauge_set(percent_from_voltage());
   g_app.page = SCREEN_HOME;
   save();
@@ -352,9 +357,38 @@ static void factory_reset(void)
 
 /* ---- measuring ---- */
 
+static uint16_t median(const uint16_t *v, uint8_t n)
+{
+  uint16_t s[NTC_BURST];
+  uint8_t i;
+  uint8_t k;
+
+  for (i = 0U; i < n; ++i) {
+    for (k = i; k > 0U && s[k - 1U] > v[i]; --k) s[k] = s[k - 1U];
+    s[k] = v[i];
+  }
+  return s[n / 2U];
+}
+
+/* The wires of the thermistor pick up the switching of the coil: single readings are off by tens of degrees. */
+static uint16_t read_ntc(void)
+{
+  static uint16_t kept[NTC_KEPT];
+  static uint8_t used;
+  static uint8_t at;
+  uint16_t burst[NTC_BURST];
+  uint8_t i;
+
+  for (i = 0U; i < NTC_BURST; ++i) burst[i] = adc_read_pa0();
+  kept[at] = median(burst, NTC_BURST);
+  at = (uint8_t)((at + 1U) % NTC_KEPT);
+  if (used < NTC_KEPT) used++;
+  return median(kept, used);
+}
+
 static void run_fan(uint32_t now)
 {
-  int16_t t = (int16_t)(thermistor_temperature_c10(adc_read_pa0()) + g_app.s.temp_offset_c10);
+  int16_t t = (int16_t)(thermistor_temperature_c10(read_ntc()) + g_app.s.temp_offset_c10);
   int16_t on = (int16_t)(g_app.s.fan_on_temp_c * 10);
   int16_t off = (int16_t)(g_app.s.fan_off_temp_c * 10);
   bool run;
@@ -981,6 +1015,7 @@ int main(void)
     now = millis();
     run_link(now);
     run_memory(now);
+    if (g.dark && g_app.s.screen_off == 0U) screen_on(now);     /* "never" was chosen in Home Assistant */
     if (g_app.screen >= SCREEN_MENU && now - g.activity_ms >= (g_app.screen >= SCREEN_LOG ? LOG_HOME_MS : MENU_HOME_MS)) go_home();
     if (!g.dark && g_app.s.screen_off != 0U && now - g.activity_ms >= k_screen_off_s[g_app.s.screen_off] * 1000UL) {
       g_app.editing = false;
