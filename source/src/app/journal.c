@@ -157,6 +157,10 @@ void journal_sample(const app_t *app, uint32_t now, uint32_t elapsed, int8_t dir
   }
   if (j.active && dir != 0 && (dir > 0) != (r->type == LOG_CHARGE)) finish(END_UNPLUGGED);
   if (!j.active && dir != 0) begin(app, now, dir);
+  if (j.active && empty) {
+    j.had_empty = true;
+    r->percent_to = app->percent;
+  }
 
   if (dir != 0 && app->m.ibat_ma < 30000U) {
     uint32_t w10 = app->power_mw / 100U;
@@ -186,7 +190,6 @@ void journal_sample(const app_t *app, uint32_t now, uint32_t elapsed, int8_t dir
     if (t > r->t_battery) r->t_battery = t;
     r->percent_to = app->percent;
     measures(r, app, dir);
-    if (empty) j.had_empty = true;
     if (app->faults != 0U) j.had_fault = true;
 
     if (!j.tracing || now - j.trace_ms >= TRACE_MS) {
@@ -201,7 +204,7 @@ void journal_sample(const app_t *app, uint32_t now, uint32_t elapsed, int8_t dir
     if (app->state == STATE_CHARGED) {
       r->percent_to = app->percent;
       finish(END_FULL);
-    } else if (now - j.idle_ms >= (port ? PAUSE_MS : UNPLUG_MS)) {
+    } else if (now - j.idle_ms >= (port && !j.had_empty ? PAUSE_MS : UNPLUG_MS)) {     /* empty: nothing to wait for */
       finish(END_UNPLUGGED);
     }
   }

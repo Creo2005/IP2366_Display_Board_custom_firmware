@@ -36,8 +36,8 @@ Work in progress, use at your own risk.
 | Display board | JTYJ-2366-TFT V1.3, 1.47", 320×172 |
 | Power board | IP2366 revision D (the version **with** I²C) |
 | Battery | 4S LiFePO4 |
-| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates, Wi-Fi power saving, history of charges and discharges, no recharging of a full battery, fan (start and stop temperature lowered for the test) |
-| Checked only in simulation | fault screens and fault records, measured capacity |
+| Checked on hardware | charging, discharging, settings, Wi-Fi, Home Assistant, over-the-air updates, Wi-Fi power saving, history of charges and discharges, no recharging of a full battery, measuring the capacity, fan (start and stop temperature lowered for the test) |
+| Checked only in simulation | fault screens and fault records |
 | Not checked | other cell counts, the 0.96" board |
 
 The 0.96" board has a different screen, do not flash this firmware to it.
@@ -265,7 +265,7 @@ The board has an empty place for an 8-pin SPI flash chip, on the right in the [b
 - a charge or discharge is recorded with its time, Ah, Wh and the reason it ended, a fault with the 5 minutes before it;
 - there is room for about 4000 records and 500 hours of measurements, then the oldest ones are overwritten.
 
-The capacity is measured on a run from full to empty or from empty to full. Do not update the firmware in the middle of such a run. The date comes from Home Assistant through the ESP-12F. Without it records have no date.
+The capacity is measured on a full discharge: charge until the display says Charged, then discharge until the output switches off by itself. Do not update the firmware in between. A charge is not used for this, it always takes more than the battery gives back. For the same reason the display shows no more than 99 % until the charge is complete. The date comes from Home Assistant through the ESP-12F. Without it records have no date.
 
 > [!WARNING]
 > **The first start erases the whole memory chip.** If it was used before, save what you need from it first. This takes up to 3 minutes, and the display works meanwhile.

@@ -77,6 +77,12 @@ static void link_test(void)
   n = sim_pulses; WAKE(); KEY(KEY_EVENT_S2_CLICK); WAIT(1500); CHECK(sim_pulses == n);
   idle(); sim_asleep = true; WAIT(3000); CHECK(g_app.state == STATE_ASLEEP); WAKE(); sim_wakeable = true; KEY(KEY_EVENT_S2_CLICK); WAIT(1500); CHECK(sim_pulses == n + 1 && !sim_asleep && g_app.state == STATE_STANDBY && safe());
   sim_wakeable = false; charge(); WAIT(2000);
+  /* "never" from Home Assistant lights a dark screen and keeps it on, a time switches it off again */
+  { char s[32]; uint8_t was = g_app.s.screen_off;
+    snprintf(s, sizeof s, "C,SET,%d,1", MENU_SCREEN_OFF); sim_rx(s); WAIT(8000); CHECK(!sim_light);
+    snprintf(s, sizeof s, "C,SET,%d,0", MENU_SCREEN_OFF); sim_rx(s); WAIT(700); CHECK(sim_light); WAIT(400000); CHECK(sim_light);
+    snprintf(s, sizeof s, "C,SET,%d,2", MENU_SCREEN_OFF); sim_rx(s); WAIT(12000); CHECK(!sim_light);
+    snprintf(s, sizeof s, "C,SET,%d,%d", MENU_SCREEN_OFF, was); sim_rx(s); WAIT(1500); CHECK(g_app.s.screen_off == was && !sim_light); }
   /* back to what the rest of the script expects */
   sim_rx("C,SET,3,60"); sim_rx("C,SET,4,4"); sim_rx("C,SET,18,0"); WAIT(1500); CHECK(safe() && sim_reg[3] == 60);
 }
@@ -123,6 +129,17 @@ static void fan_test(void)
   g_app.s.fan_on_temp_c = on; g_app.s.fan_off_temp_c = off; WAIT(14000); CHECK(!sim_fan); charge(); WAIT(2000);
 }
 
+/* The coil disturbs the thermistor: the fan and the shown temperature do not follow it, but follow real heat */
+static void noise_test(void)
+{
+  int k, n, ons = 0, wrong[3] = {0};
+  charge(); WAKE(); WAIT(3000);
+  for (n = 1; n <= 2; n++) { sim_noise = n; for (k = 0; k < 6000; k++) { if (k % 200 == 0) WAKE(); WAIT(100); ons += sim_fan; wrong[n] += g_app.m.ntc_temp_c10 < 290 || g_app.m.ntc_temp_c10 > 310; } }
+  printf("app: noisy thermistor, fan on %d, wrong temperature %d and %d of 6000\n", ons, wrong[1], wrong[2]); CHECK(!ons && !wrong[1] && wrong[2] < 60);
+  sim_adc = 700; WAIT(5000); CHECK(sim_fan && g_app.m.ntc_temp_c10 > 600);
+  sim_adc = 1825; WAIT(16000); CHECK(!sim_fan); sim_noise = 0; WAIT(3000);
+}
+
 /* The history in the external memory */
 #define TIME0 1798234200U      /* 25.12.2026 21:30 */
 static log_t rec(int back) { log_t l; memset(&l, 0, sizeof l); if (!store_log_read((uint32_t)back, &l)) { bad++; printf("FAIL record %d\n", back); } return l; }
@@ -151,13 +168,13 @@ static void log_test(void)
   CHECK(store_trace_read(l.trace_first + 149, &t) && (t.state & 0x80) && t.ibat_ma == -3100 && store_trace_read(l.trace_first, &t) && !(t.state & 0x80));
   for (k = 0; k < 5; k++) { KEY(KEY_EVENT_S2_CLICK); WAIT(1500); sim_reg[0x38] |= 0x10; WAIT(1500); } CHECK(store_log_count() == n + 5);
   sim_reg[0x38] = 0; idle(); WAIT(5000); KEY(KEY_EVENT_S3_CLICK); CHECK(store_log_count() == n + 6); l = rec(0); CHECK(l.type == LOG_DISCHARGE && l.why == END_FAULT);
-  /* the real capacity: from empty to full, with a break on the way */
+  /* from empty to full, with a break on the way: the capacity is not learned from a charge */
   g_app.s.capacity_mah = 12000; sim_rx("C,SET,12,121"); sim_rx("C,SET,12,120"); WAIT(1000);
   discharge(); measures(11100, 3000, 15000, 2000); WAIT(130000); idle(); WAIT(5000); l = rec(0); CHECK(l.why == END_EMPTY && g_app.percent == 0);
   charge(); measures(13400, 6000, 20000, 4500); WAIT(3600000); discharge(); measures(13000, 3000, 15000, 2000); WAIT(1200000); charge(); measures(13400, 6000, 20000, 4500); WAIT(4100000);
   sim_reg[0x31] = 0x35; measures(14600, 0, 20000, 0); WAIT(3000); l = rec(0); journal_health(&g_app, &h);
   printf("app: real capacity %u mAh, %u.%u cycles, runs %u\n", h.measured_mah, h.cycles10 / 10, h.cycles10 % 10, l.measured_runs);
-  CHECK(l.why == END_FULL && l.type == LOG_CHARGE && h.measured_mah > 11700 && h.measured_mah < 11950 && l.measured_mah == h.measured_mah && l.measured_runs == 1);
+  CHECK(l.why == END_FULL && l.type == LOG_CHARGE && h.measured_mah == 0 && l.measured_runs == 0 && g_app.percent == 100);
   idle(); WAIT(5000);
   /* looking at it */
   for (k = 0; k < 2; k++) {
@@ -174,6 +191,19 @@ static void log_test(void)
   KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S2_CLICK); g_app.s.screen_off = 0; WAIT(58000); CHECK(g_app.screen == SCREEN_RECORD); WAIT(4000); CHECK(g_app.screen == SCREEN_HOME); g_app.s.screen_off = 3;
   /* the date */
   { static const uint32_t d[] = {1U, 951782400U + 86399U, 1798761599U, 1798761600U, 1835395200U, 2147483647U}; int m; for (m = 0; m < 6; m++) { char s[24]; g_app.record = rec(0); g_app.record.time = d[m]; g_app.screen = SCREEN_RECORD; screens_reset(); WAKE(); WAIT(600); snprintf(s, sizeof s, "p-date%d", m); shot(s); } g_app.screen = SCREEN_HOME; }
+  /* from full to empty as recorded on the board: the chip switches the output off at the first touch of the limit, 11.6 V here */
+  WAKE(); charge(); sim_reg[0x31] = 0x35; measures(14600, 0, 20000, 0); WAIT(3000); idle(); WAIT(5000); CHECK(g_app.percent == 100);
+  discharge(); measures(12700, 6000, 20120, 3500); WAIT(3600000); measures(11900, 6000, 20120, 3500); WAIT(2000); idle(); WAIT(5000);
+  l = rec(0); CHECK(l.why == END_UNPLUGGED && l.type == LOG_DISCHARGE && g_app.percent > 40 && g_app.percent < 60);     /* unplugged above the limit */
+  n = store_log_count(); discharge(); measures(12600, 6000, 20120, 3500); WAIT(3300000); measures(11628, 3577, 20120, 1950); WAIT(1000);
+  measures(12090, 2, 10926, 0); WAIT(400); measures(12134, 0, 4080, 0); WAIT(1000); measures(12429, 0, 0, 0); WAIT(5000);
+  CHECK(store_log_count() == n + 1); idle(); WAIT(5000); CHECK(store_log_count() == n + 1);     /* written with the load still plugged in, once */
+  l = rec(0); journal_health(&g_app, &h); printf("app: cut off by the chip: %u %%, why %u, real capacity %u mAh\n", g_app.percent, l.why, h.measured_mah);
+  CHECK(g_app.percent == 0 && l.why == END_EMPTY && l.percent_to == 0 && h.measured_mah > 11400 && h.measured_mah < 11600 && l.measured_runs == 1);
+  /* a charge takes more than the battery gives: 99 % until the chip says full, the capacity stays */
+  charge(); measures(13400, 6000, 20000, 4500); WAIT(3450000); CHECK(g_app.percent >= 49 && g_app.percent <= 51); WAIT(4150000); CHECK(g_app.percent == 99);
+  sim_reg[0x31] = 0x35; measures(14600, 0, 20000, 0); WAIT(3000); CHECK(g_app.percent == 100); n = h.measured_mah; journal_health(&g_app, &h); CHECK(h.measured_mah == n);
+  charge(); measures(13500, 1000, 20000, 1000); WAIT(20000); CHECK(g_app.percent == 100); idle(); WAIT(5000); CHECK(g_app.percent == 100);
   /* idle: nothing is written */
   n = store_log_count(); tr = store_trace_next(); k = sim_nor_erases; WAIT(3600000); CHECK(store_log_count() == n && store_trace_next() == tr && sim_nor_erases == k);
   printf("app: %u records, %u measurements, %d sectors erased\n", n, tr, sim_nor_erases);
@@ -330,7 +360,7 @@ static void run(void)
     sim_down[0] = true; WAIT(6000); sim_down[0] = false; CHECK(g_app.edit_value > was + 400); sim_down[0] = true; WAIT(30000); sim_down[0] = false; CHECK(g_app.edit_value == 2500); shot("h-capacity-max");
     sim_down[2] = true; WAIT(30000); sim_down[2] = false; CHECK(g_app.edit_value == 10); KEY(KEY_EVENT_S2_LONG); CHECK(menu_get(&g_app.s, MENU_CAPACITY) == was); }
 
-  link_test(); wifi_test(); fan_test(); log_test(); rest_test();
+  link_test(); wifi_test(); fan_test(); noise_test(); log_test(); rest_test();
   WAKE(); KEY(KEY_EVENT_S2_LONG);
   /* the screen goes off while charging, although it was left in the menu */
   CHECK(sim_light); WAIT(31000); CHECK(!sim_light);
