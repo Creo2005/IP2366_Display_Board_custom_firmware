@@ -22,6 +22,7 @@ typedef struct {
   uint8_t screen_off;         /* 0 never, 5 s, 10 s, 30 s, 1 min, 5 min */
   int8_t temp_offset_c10;
   uint8_t last_page;          /* 0..2 */
+  uint8_t wifi;               /* 0 auto, 1 on, 2 off; was padding, zero in older records */
 } app_settings_t;
 
 void app_settings_defaults(app_settings_t *settings);

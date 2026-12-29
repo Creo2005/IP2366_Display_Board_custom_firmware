@@ -64,6 +64,7 @@ bool app_settings_load(app_settings_t *settings)
     return false;
   }
   *settings = record->s;
+  if (settings->wifi > 2U) settings->wifi = 0U;
   return true;
 }
 
