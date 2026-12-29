@@ -329,6 +329,7 @@ static const char *menu_label(uint8_t item)
     case MENU_FAN_OFF: return T("Fan stops at", "Вентилятор до");
     case MENU_TEMP_OFFSET: return T("Board temp. offset", "Поправка темп. плати");
     case MENU_ROTATION: return T("Rotation", "Поворот екрана");
+    case MENU_WIFI: return "Wi-Fi";
     case MENU_RESET: return T("Reset settings", "Скинути налаштування");
     default: return T("About", "Про прошивку");
   }
@@ -350,6 +351,13 @@ static void menu_value(const app_t *app, uint8_t item, int16_t v, char *p)
     case MENU_STOP: (void)put_str(put_num(p, (uint32_t)v * 50U, 1U, 0U), T(" mA", " мА")); break;
     case MENU_RECHARGE: (void)put_str(put_num(p, 250U + app->s.chip.vset - recharge[v] / 10U, 1U, 2U), volts); break;
     case MENU_LOW_BATTERY: (void)put_str(put_num(p, 250U + (uint32_t)v * 10U, 1U, 2U), volts); break;
+    case MENU_WIFI:
+      if (v == 0) {
+        (void)put_str(p, T("Auto", "Авто"));
+        break;
+      }
+      v = v == 1;
+      /* fall through */
     case MENU_OUTPUT:
     case MENU_NTC: (void)put_str(p, v ? T("On", "Увімк.") : T("Off", "Вимк.")); break;
     case MENU_TYPEC: (void)put_str(p, v == 0 ? T("In only", "Лише вхід") : (v == 1 ? T("Out only", "Лише вихід") : T("In and out", "Вхід і вихід"))); break;

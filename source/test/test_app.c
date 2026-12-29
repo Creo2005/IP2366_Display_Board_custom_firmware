@@ -39,6 +39,7 @@ static char nm[40];
 static const char *name(const char *s, int uk) { snprintf(nm, sizeof nm, "%s-%s", s, uk ? "uk" : "en"); return nm; }
 
 static int uk, i, erases;
+static log_t rec(int back);
 static uint32_t t0;
 
 static int field(int line, int n) { const char *p = sim_tx[line]; while (n-- && p) { p = strchr(p, ','); if (p) p++; } return p ? atoi(p) : -99999; }
@@ -94,10 +95,11 @@ static void wifi_test(void)
   charge(); WAIT(900000); CHECK(sim_esp); sim_rx("N,2,-61,0"); WAIT(500); CHECK(g_app.wifi == 2);
   idle(); WAIT(110000); CHECK(sim_esp); sim_rx("N,2,-61,0"); WAIT(5000); CHECK(g_app.wifi == 2); WAIT(9000); CHECK(!sim_esp && g_app.wifi == 0);
   n = sim_lines[0] + sim_lines[1]; sim_rx("N,2,-61,0"); sim_rx("C,CHG,0"); WAIT(60000); CHECK(sim_lines[0] + sim_lines[1] == n && g_app.wifi == 0 && (sim_reg[0] & 1));
-  /* S1, S3, the menu and the press that only lights the screen do not switch it on */
-  WAKE(); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_LONG); CHECK(!sim_esp);
+  /* the press that lights the dark screen switches it on, S1, S3 and the menu on a lit one do not */
+  CHECK(!sim_light); WAKE(); CHECK(sim_esp); g_app.s.screen_off = 0; WAIT(610000); CHECK(!sim_esp && sim_light);
+  KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_LONG); CHECK(!sim_esp);
   n = sim_lines[1]; KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(sim_esp && sim_lines[1] > n); WAIT(590000); CHECK(sim_esp);
-  KEY(KEY_EVENT_S2_CLICK); WAIT(590000); CHECK(sim_esp); WAIT(15000); CHECK(!sim_esp);     /* pressed again: 10 min more */
+  KEY(KEY_EVENT_S2_CLICK); WAIT(590000); CHECK(sim_esp); WAIT(15000); CHECK(!sim_esp); g_app.s.screen_off = 3;     /* pressed again: 10 min more */
   /* a phone and a charger bring it back, also from the sleeping chip behind a dark screen */
   discharge(); WAIT(2000); CHECK(sim_esp); idle(); WAIT(125000); CHECK(!sim_esp);
   sim_int = false; sim_asleep = true; WAIT(700000); CHECK(!sim_esp && !sim_light); sim_int = true; sim_asleep = false; charge(); WAIT(2500); CHECK(sim_esp && safe());
@@ -106,6 +108,38 @@ static void wifi_test(void)
   /* the chip falls asleep with the charger still marked: off after 2 min */
   charge(); WAIT(3000); CHECK(sim_esp); sim_asleep = true; WAIT(130000); CHECK(!sim_esp); sim_asleep = false;
   idle(); WAIT(130000); CHECK(!sim_esp); sim_wakeable = false; charge(); WAIT(2000);
+}
+
+/* A charger with a USB-A socket: the chip charges, but does not mark a USB-C charger in 0x34 */
+static void usb_a(int phase, int v) { sim_reg[0x31] = (uint8_t)(0x20 | phase); sim_reg[0x33] = 0x81; sim_reg[0x34] = 0; measures(13470, 635, v, 1900); }
+static void charger_test(void)
+{
+  uint32_t n, mah; int k; char s[24];
+  idle(); WAIT(130000); n = store_log_count(); mah = g_app.session_mah; CHECK(!sim_esp || g_app.s.wifi == 0);
+  usb_a(2, 4712); WAIT(5000); CHECK(g_app.state == STATE_CHARGING && field(0, 9) == 1 && sim_esp); (void)mah;
+  WAIT(3600000); CHECK(sim_esp && g_app.state == STATE_CHARGING && g_app.session_mah > 620 && g_app.session_mah < 650);      /* an hour: far more than the 10 min */
+  usb_a(2, 8596); sim_reg[0x34] = 0x08; WAIT(900000); CHECK(sim_esp && g_app.state == STATE_CHARGING && field(0, 13) == 2);   /* QC */
+  /* full with that charger: "charged", rests, the ESP stays on */
+  sim_reg[0x31] = 0x35; measures(14600, 0, 5050, 0); WAIT(5000); CHECK(g_app.state == STATE_CHARGED && g_app.percent == 100 && (sim_reg[8] >> 2 & 3) == 0); WAIT(1200000); CHECK(sim_esp && g_app.state == STATE_CHARGED);
+  CHECK(store_log_count() == n + 1); { log_t l = rec(0); CHECK(l.type == LOG_CHARGE && l.why == END_FULL); }
+  /* charging not allowed: the charger is still there */
+  sim_reg[0x31] = 0; measures(13400, 0, 5050, 0); WAIT(900000); CHECK(sim_esp && g_app.state == STATE_CONNECTED);
+  /* the full mark stays behind after unplugging: the voltage is gone, so no charger */
+  sim_reg[0x31] = 0x35; measures(13400, 0, 300, 0); WAIT(130000); CHECK(!sim_esp && g_app.state == STATE_STANDBY); idle(); WAIT(5000);
+  /* our own output is not a charger, neither with a device nor just after it: the voltage falls slowly */
+  discharge(); WAIT(20000); CHECK(g_app.state == STATE_DISCHARGING); sim_reg[0x34] = 0; for (k = 0; k < 30; k++) { WAIT(100); CHECK(g_app.state != STATE_CHARGING && g_app.state != STATE_CONNECTED); }
+  sim_reg[0x31] = 0; measures(13300, 0, 10926, 0); WAIT(700); CHECK(g_app.state == STATE_STANDBY); measures(13300, 0, 2000, 0); WAIT(2000); CHECK(g_app.state == STATE_STANDBY); idle(); WAIT(5000);
+  /* the row of the menu: on, off, auto; not over Wi-Fi */
+  WAIT(130000); CHECK(!sim_esp); k = g_app.s.screen_off; g_app.s.screen_off = 0; WAKE(); WAIT(610000); CHECK(!sim_esp);
+  KEY(KEY_EVENT_S2_LONG); for (i = 0; i < 25; i++) { KEY(KEY_EVENT_S1_CLICK); } for (i = 0; i < MENU_WIFI; i++) { KEY(KEY_EVENT_S3_CLICK); }
+  for (i = 0; i < 2; i++) { snprintf(s, sizeof s, "q-wifi-auto%d", i); g_app.s.language = (uint8_t)i; WAIT(400); shot(s); }
+  KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(g_app.s.wifi == 1 && sim_esp && ((app_settings_t *)0x0800FC08UL)->wifi == 1); shot("q-wifi-on");
+  WAIT(3600000); CHECK(sim_esp && g_app.screen == SCREEN_HOME); sim_asleep = true; WAIT(900000); CHECK(sim_esp); sim_asleep = false; WAIT(2000);
+  KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(g_app.s.wifi == 2 && !sim_esp && g_app.wifi == 0); shot("q-wifi-off");
+  KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_CLICK); charge(); WAIT(5000); CHECK(!sim_esp && g_app.state == STATE_CHARGING);
+  KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(g_app.s.wifi == 0 && sim_esp);
+  KEY(KEY_EVENT_S2_LONG); snprintf(s, sizeof s, "C,SET,%d,2", MENU_WIFI); sim_rx(s); WAIT(500); CHECK(g_app.s.wifi == 0);
+  g_app.s.screen_off = (uint8_t)k; charge(); WAIT(2000);
 }
 
 /* The fan icon: turns while the fan runs, next to the other marks, and leaves nothing behind */
@@ -311,21 +345,21 @@ static void run(void)
     idle(); WAIT(2000); shot(name("9-standby", uk));
     discharge(); WAIT(180000); WAKE(); shot(name("2-home-discharge", uk));
     KEY(KEY_EVENT_S2_LONG);
-    for (i = 0; i < 22; i++) {
-      if (i == 2 || i % 5 == 2 || i == 21) { char b[24]; snprintf(b, sizeof b, "6-menu%02d", i); shot(name(b, uk)); }
+    for (i = 0; i < 23; i++) {
+      if (i == 2 || i % 5 == 2 || i == 20 || i == 22) { char b[24]; snprintf(b, sizeof b, "6-menu%02d", i); shot(name(b, uk)); }
       KEY(KEY_EVENT_S2_CLICK);
       if (i == 2) shot(name("6-menu-edit", uk));
-      if (i == 20) { shot(name("a-reset", uk)); }
-      if (i == 21) { shot(name("b-about", uk)); }
+      if (i == 21) { shot(name("a-reset", uk)); }
+      if (i == 22) { shot(name("b-about", uk)); }
       /* walk through every value of the row: catches missing characters and texts that do not fit */
-      if (i < 20) { int k; for (k = 0; k < 250; k++) { sim_key = KEY_EVENT_S1_CLICK; WAIT(1); }
+      if (i < 21) { int k; for (k = 0; k < 250; k++) { sim_key = KEY_EVENT_S1_CLICK; WAIT(1); }
         for (k = 0; k < 250; k++) { sim_key = KEY_EVENT_S3_CLICK; WAIT(1); }
         /* long S2 drops the value and goes home; the menu keeps its place */
         KEY(KEY_EVENT_S2_LONG); CHECK(g_app.screen == SCREEN_HOME && !g_app.editing && g_app.menu_index == i); KEY(KEY_EVENT_S2_LONG); CHECK(g_app.screen == SCREEN_MENU); }
       else KEY(KEY_EVENT_S2_CLICK);
       KEY(KEY_EVENT_S3_CLICK);
     }
-    CHECK(safe());
+    CHECK(safe() && g_app.s.wifi == 0);
     KEY(KEY_EVENT_S2_LONG);
     /* faults */
     { static const uint8_t r[] = {0x38, 0x38, 0x33, 0x31}, v[] = {0x10, 0x20, 0x40, 0x06};
@@ -360,7 +394,7 @@ static void run(void)
     sim_down[0] = true; WAIT(6000); sim_down[0] = false; CHECK(g_app.edit_value > was + 400); sim_down[0] = true; WAIT(30000); sim_down[0] = false; CHECK(g_app.edit_value == 2500); shot("h-capacity-max");
     sim_down[2] = true; WAIT(30000); sim_down[2] = false; CHECK(g_app.edit_value == 10); KEY(KEY_EVENT_S2_LONG); CHECK(menu_get(&g_app.s, MENU_CAPACITY) == was); }
 
-  link_test(); wifi_test(); fan_test(); noise_test(); log_test(); rest_test();
+  link_test(); wifi_test(); fan_test(); noise_test(); log_test(); rest_test(); charger_test();
   WAKE(); KEY(KEY_EVENT_S2_LONG);
   /* the screen goes off while charging, although it was left in the menu */
   CHECK(sim_light); WAIT(31000); CHECK(!sim_light);

@@ -24,7 +24,7 @@ Alternative firmware for the 1.47" display board (PUYA PY32F030K28) that sits on
 - Settings and the charge counter survive a power loss
 - The screen turns off by timer in every state. It wakes on a button, a connected charger or device, or a fault
 - Fault screen: input overvoltage, output overload, short circuit, charge timeout, overheating
-- Wi-Fi switches itself off to save the battery when nothing is connected, and comes back with a charger, a device or the S2 button
+- Wi-Fi switches itself off to save the battery when nothing is connected, and comes back with any charger, a device or a button. The menu can also keep it always on or off
 - Wi-Fi through an ESP-12F module: flashing and updates over the air, sensors and settings in Home Assistant
 
 ## Status
@@ -50,7 +50,7 @@ The 0.96" board has a different screen, do not flash this firmware to it.
 | S2 (middle) | press: Wi-Fi on for 10 minutes, on the History page also opens the list of records; hold: open the menu | press: change / save, hold: back to Home without saving |
 | S3 (bottom) | next page | down / decrease |
 
-The first press on a dark screen only turns it on. The menu closes after 10 seconds without a press.
+The first press on a dark screen only turns it on, together with Wi-Fi for 10 minutes. The menu closes after 10 seconds without a press.
 
 ## Display board
 
@@ -234,13 +234,15 @@ The cell count and full voltage are shown but can be changed only with the butto
 
 An ESP that is always on takes about 0.8 Ah per day from a 4S battery, so the display board switches it off when it is not needed. This needs the wire from `EN` to the PF0 pad. Without the wire the ESP stays on.
 
+The **Wi-Fi** item in the menu has three values: Auto (default), On and Off. In Auto:
+
 | Wi-Fi is on | How long |
 |---|---|
-| A charger or a device is connected | all the time, and 2 minutes after it is disconnected |
-| Short press of S2 on any page | 10 minutes, press again to extend |
+| A charger (also a plain 5 V one) or a device is connected | all the time, and 2 minutes after it is disconnected |
+| Short press of S2 on any page, or any button while the screen is dark | 10 minutes, press again to extend |
 | The display board has just started or was updated | 10 minutes |
 
-If the screen is dark, the first press only lights it, so press S2 twice. While Wi-Fi is off, the device is unavailable in Home Assistant. **Before an update, press S2 or connect a charger.**
+While Wi-Fi is off, the device is unavailable in Home Assistant. **Before an update, press S2 or connect a charger.** With the menu item set to Off neither helps: set it back to Auto first.
 
 The entity names are in English. The update card, the script messages and the comments in the ESPHome config are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
 
@@ -270,7 +272,7 @@ The capacity is measured on a full discharge: charge until the display says Char
 > [!WARNING]
 > **The first start erases the whole memory chip.** If it was used before, save what you need from it first. This takes up to 3 minutes, and the display works meanwhile.
 
-Without the chip everything else works as usual. Only the W25Q128FV has been tried. The firmware also accepts chips from 1 to 8 MB with the same commands, with less room for measurements.
+Without the chip everything else works as usual. Only the W25Q128FV has been tried. Its wide package (208 mil) did not fit the pads well and the pins had to be bent, so a narrow one (SOIC-8, 150 mil) should fit better. The firmware also accepts chips from 1 to 8 MB with the same commands, with less room for measurements.
 
 ## Recharging a full battery
 

@@ -39,6 +39,7 @@ typedef enum {
   MENU_FAN_OFF,
   MENU_TEMP_OFFSET,
   MENU_ROTATION,
+  MENU_WIFI,            /* from here on unknown to the ESP */
   MENU_RESET,
   MENU_ABOUT,
   MENU_COUNT

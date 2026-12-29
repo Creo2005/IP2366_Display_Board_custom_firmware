@@ -23,6 +23,8 @@
 #define NTC_KEPT           5U        /* samples */
 #define OUTPUT_MIN_MV      2000U     /* less on USB-C: the output is off */
 #define OUTPUT_SAMPLES     4U        /* it needs a moment to start */
+#define INPUT_MIN_MV       4000U     /* on USB-C without an output: a charger */
+#define INPUT_SAMPLES      3U        /* the voltage of a switched off output needs a moment to fall */
 #define WAKE_PULSE_MS      500U      /* the chip takes 0.1..2 s as a short press */
 #define WAKE_PAUSE_MS      2000U     /* two presses within 1 s switch it off */
 #define WAKE_READY_MS      150U      /* no I2C before that */
@@ -77,6 +79,7 @@ static struct {
   uint8_t lost;
   uint8_t port;             /* 0 nothing, 1 charger, 2 device */
   uint8_t no_vbus;          /* samples in a row with a device but no voltage */
+  uint8_t vbus_in;          /* samples in a row with a voltage that is not ours */
   uint8_t low;              /* samples in a row at the lower limit */
   uint8_t rest_end;         /* samples in a row that ask for charging again */
   uint8_t faults_seen;
@@ -130,6 +133,7 @@ static const menu_def_t k_menu[MENU_COUNT] = {
   [MENU_FAN_OFF] = {AT(fan_off_temp_c), 0U, 100U},
   [MENU_TEMP_OFFSET] = {0U, 0U, 0U},
   [MENU_ROTATION] = {AT(rotated), 0U, 1U},
+  [MENU_WIFI] = {AT(wifi), 0U, 2U},
 };
 
 static bool menu_is_value(uint8_t item) { return item < MENU_RESET; }
@@ -357,6 +361,16 @@ static void factory_reset(void)
 
 /* ---- measuring ---- */
 
+/* The chip marks only a real USB-C charger. One with a USB-A socket (5 V, QC) charges without that mark. */
+static void find_charger(sw6236_metrics_t *m)
+{
+  uint8_t phase = (uint8_t)(m->mode_status & 0x07U);
+
+  if (output_active(m) || m->vbus_mv < INPUT_MIN_MV || ((phase == 0U || phase > 5U) && (m->mode_status & 0x08U))) g.vbus_in = 0U;
+  else if (g.vbus_in < INPUT_SAMPLES) g.vbus_in++;
+  if (g.vbus_in >= INPUT_SAMPLES) m->port_online |= 0x04U;
+}
+
 static uint16_t median(const uint16_t *v, uint8_t n)
 {
   uint16_t s[NTC_BURST];
@@ -555,6 +569,7 @@ static void sample(uint32_t now)
   if (answered) answered = sw6236_read_metrics(m);
 
   if (answered) {
+    find_charger(m);
     g.lost = 0U;
     m->online = true;
     if (!g_app.known) {
@@ -642,11 +657,11 @@ static bool send_state(void)
 
 static bool send_settings(void)
 {
-  int32_t v[MENU_RESET];
+  int32_t v[MENU_WIFI];
   uint8_t i;
 
-  for (i = 0U; i < MENU_RESET; ++i) v[i] = menu_get(&g_app.s, i);
-  return link_send('P', v, MENU_RESET);
+  for (i = 0U; i < MENU_WIFI; ++i) v[i] = menu_get(&g_app.s, i);
+  return link_send('P', v, MENU_WIFI);
 }
 
 static void link_command(const link_msg_t *c)
@@ -663,7 +678,7 @@ static void link_command(const link_msg_t *c)
     (void)ip2366_allow_charge(c->arg[0] != 0);
   } else if (strcmp(c->name, "CSET") == 0 && c->count == 2U) {
     /* The number of cells and the voltage only with the buttons: a mistake there is dangerous. */
-    if (c->arg[0] < 0 || c->arg[0] >= (int32_t)MENU_RESET || c->arg[0] == MENU_CELLS || c->arg[0] == MENU_VOLTAGE) return;
+    if (c->arg[0] < 0 || c->arg[0] >= (int32_t)MENU_WIFI || c->arg[0] == MENU_CELLS || c->arg[0] == MENU_VOLTAGE) return;
     menu_limits((uint8_t)c->arg[0], &min, &max);
     if (c->arg[1] < min || c->arg[1] > max) return;
     (void)store_value((uint8_t)c->arg[0], (int16_t)c->arg[1]);
@@ -677,6 +692,7 @@ static void keep_wifi(uint32_t hold)
   uint32_t now = millis();
   uint32_t used = now - g.wifi_ms;
 
+  if (g_app.s.wifi == 2U) return;
   if (g.wifi_on && used < g.wifi_hold && g.wifi_hold - used >= hold) return;
   g.wifi_ms = now;
   g.wifi_hold = hold;
@@ -690,8 +706,8 @@ static void run_wifi(void)
 {
   const sw6236_metrics_t *m = &g_app.m;
 
-  if (m->online && (input_active(m) || output_active(m))) keep_wifi(WIFI_HOLD_MS);
-  if (!g.wifi_on || millis() - g.wifi_ms < g.wifi_hold) return;
+  if (g_app.s.wifi == 1U || (m->online && (input_active(m) || output_active(m)))) keep_wifi(WIFI_HOLD_MS);
+  if (!g.wifi_on || (g_app.s.wifi != 2U && millis() - g.wifi_ms < g.wifi_hold)) return;
   g.wifi_on = false;
   if (g_app.wifi != 0U) g.dirty = true;
   g_app.wifi = 0U;
@@ -985,7 +1001,8 @@ int main(void)
 
     if (g.dark && pressed) {
       screen_on(now);
-      g.swallow_key = true;           /* the first press only wakes the screen */
+      keep_wifi(WIFI_KEY_MS);
+      g.swallow_key = true;           /* the first press only wakes the screen and the ESP */
     }
     if (g.swallow_key) {
       if (pressed) {
