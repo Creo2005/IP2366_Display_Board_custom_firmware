@@ -24,7 +24,7 @@ Alternative firmware for the 1.47" display board (PUYA PY32F030K28) that sits on
 - Settings and the charge counter survive a power loss
 - The screen turns off by timer in every state. It wakes on a button, a connected charger or device, or a fault
 - Fault screen: input overvoltage, output overload, short circuit, charge timeout, overheating
-- Wi-Fi switches itself off to save the battery when nothing is connected, and comes back with any charger, a device or a button. The menu can also keep it always on or off
+- Wi-Fi switches itself off to save the battery when nothing is connected, and comes back with any charger or a device. Press S2 twice to turn it on or off yourself
 - Wi-Fi through an ESP-12F module: flashing and updates over the air, sensors and settings in Home Assistant
 
 ## Status
@@ -47,10 +47,10 @@ The 0.96" board has a different screen, do not flash this firmware to it.
 | Button | On the pages | In the menu |
 |---|---|---|
 | S1 (top) | previous page | up / increase |
-| S2 (middle) | press: Wi-Fi on for 10 minutes, on the History page also opens the list of records; hold: open the menu | press: change / save, hold: back to Home without saving |
+| S2 (middle) | press twice: Wi-Fi on or off; press once on the History page: open the list of records; hold: open the menu | press: change / save, hold: back to Home without saving |
 | S3 (bottom) | next page | down / decrease |
 
-The first press on a dark screen only turns it on, together with Wi-Fi for 10 minutes. The menu closes after 10 seconds without a press.
+The first press on a dark screen only turns it on. The menu closes after 10 seconds without a press.
 
 ## Display board
 
@@ -234,15 +234,19 @@ The cell count and full voltage are shown but can be changed only with the butto
 
 An ESP that is always on takes about 0.8 Ah per day from a 4S battery, so the display board switches it off when it is not needed. This needs the wire from `EN` to the PF0 pad. Without the wire the ESP stays on.
 
-The **Wi-Fi** item in the menu has three values: Auto (default), On and Off. In Auto:
+**Press S2 twice on any page to turn Wi-Fi on, and twice again to turn it off.** The Wi-Fi icon appears or disappears at once: gray means that the ESP is on, teal that Home Assistant is connected.
+
+By default (**Wi-Fi: Auto** in the menu) it also works by itself:
 
 | Wi-Fi is on | How long |
 |---|---|
 | A charger (also a plain 5 V one) or a device is connected | all the time, and 2 minutes after it is disconnected |
-| Short press of S2 on any page, or any button while the screen is dark | 10 minutes, press again to extend |
+| S2 pressed twice | 10 minutes, if nothing is connected |
 | The display board has just started or was updated | 10 minutes |
 
-While Wi-Fi is off, the device is unavailable in Home Assistant. **Before an update, press S2 or connect a charger.** With the menu item set to Off neither helps: set it back to Auto first.
+If you turn it off while a charger or a device is connected, it stays off until the next connection or until you press S2 twice again. The other values in the menu are On (all the time) and Off (only S2 pressed twice turns it on, for 10 minutes).
+
+While Wi-Fi is off, the device is unavailable in Home Assistant. **Before an update, connect a charger or turn Wi-Fi on with S2.**
 
 The entity names are in English. The update card, the script messages and the comments in the ESPHome config are in Ukrainian for now. The link between the boards is described in [`PROTOCOL.md`](esphome/PROTOCOL.md) (also in Ukrainian).
 
