@@ -20,6 +20,8 @@ static void WAIT(uint32_t ms) { until = sim_ms + ms; swapcontext(&script, &prog)
 static void WAKE(void) { if (!sim_light) { sim_down[1] = true; WAIT(50); sim_down[1] = false; WAIT(1200); } }
 static void KEY(int e) { WAKE(); sim_key = e; WAIT(250); }
 
+static void TWICE(void) { KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S2_CLICK); }
+
 static void shot(const char *name)
 {
   char p[300]; FILE *f; int x, y;
@@ -54,7 +56,7 @@ static void link_test(void)
   discharge(); WAIT(3000); CHECK(field(0, 4) == -3100 && field(0, 9) == 2); charge(); WAIT(3000);
   /* Wi-Fi icon */
   sim_rx("N,2,-61,1798000000"); WAKE(); WAIT(500); CHECK(g_app.wifi == 2); shot("g-wifi"); WAIT(13000); CHECK(g_app.wifi == 0);
-  sim_rx("N,1,-61,0"); WAIT(500); CHECK(g_app.wifi == 1); sim_rx("N,7,0,0"); WAIT(500); CHECK(g_app.wifi == 0);
+  sim_rx("N,1,-61,0"); WAIT(500); CHECK(g_app.wifi == 1); sim_rx("N,0,0,0"); WAIT(500); CHECK(g_app.wifi == 1); WAIT(13000); CHECK(g_app.wifi == 0);
   /* settings from Home Assistant: stored, written to the chip and reported back at once */
   sim_rx("C,SET,3,45"); sim_rx("C,SET,4,3"); sim_rx("C,SET,12,123"); sim_rx("C,SET,18,-15"); WAIT(1500);
   CHECK(sim_reg[3] == 45 && (sim_reg[0x0C] >> 5) == 3 && safe() && (sim_reg[0] & 1)); CHECK(field(1, 5) == 45 && field(1, 6) == 3 && field(1, 14) == 123 && field(1, 20) == -15);
@@ -88,23 +90,29 @@ static void link_test(void)
   sim_rx("C,SET,3,60"); sim_rx("C,SET,4,4"); sim_rx("C,SET,18,0"); WAIT(1500); CHECK(safe() && sim_reg[3] == 60);
 }
 
-/* The ESP: on with a charger or a device, off 2 min after, S2 gives 10 min */
+/* The ESP: on with a charger or a device, off 2 min after; S2 twice switches it on for 10 min, or off */
 static void wifi_test(void)
 {
   int n;
   charge(); WAIT(900000); CHECK(sim_esp); sim_rx("N,2,-61,0"); WAIT(500); CHECK(g_app.wifi == 2);
   idle(); WAIT(110000); CHECK(sim_esp); sim_rx("N,2,-61,0"); WAIT(5000); CHECK(g_app.wifi == 2); WAIT(9000); CHECK(!sim_esp && g_app.wifi == 0);
   n = sim_lines[0] + sim_lines[1]; sim_rx("N,2,-61,0"); sim_rx("C,CHG,0"); WAIT(60000); CHECK(sim_lines[0] + sim_lines[1] == n && g_app.wifi == 0 && (sim_reg[0] & 1));
-  /* the press that lights the dark screen switches it on, S1, S3 and the menu on a lit one do not */
-  CHECK(!sim_light); WAKE(); CHECK(sim_esp); g_app.s.screen_off = 0; WAIT(610000); CHECK(!sim_esp && sim_light);
+  /* a press on the dark screen only lights it, with any button; single presses and the menu do nothing either */
+  for (n = 0; n < 3; n++) { WAIT(35000); CHECK(!sim_light); sim_down[n] = true; WAIT(50); sim_down[n] = false; WAIT(1200); CHECK(sim_light && !sim_esp && g_app.screen == SCREEN_HOME); }
+  g_app.s.screen_off = 0; KEY(KEY_EVENT_S2_CLICK); WAIT(600); KEY(KEY_EVENT_S2_CLICK); WAIT(600); CHECK(!sim_esp && g_app.wifi == 0);
+  KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_CLICK); WAIT(600); CHECK(!sim_esp);
   KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_LONG); CHECK(!sim_esp);
-  n = sim_lines[1]; KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(sim_esp && sim_lines[1] > n); WAIT(590000); CHECK(sim_esp);
-  KEY(KEY_EVENT_S2_CLICK); WAIT(590000); CHECK(sim_esp); WAIT(15000); CHECK(!sim_esp); g_app.s.screen_off = 3;     /* pressed again: 10 min more */
+  n = sim_lines[1]; TWICE(); CHECK(sim_esp && g_app.wifi == 1); WAIT(500); CHECK(sim_lines[1] > n); WAIT(590000); CHECK(sim_esp); WAIT(15000); CHECK(!sim_esp);
+  TWICE(); CHECK(sim_esp); sim_rx("N,2,-61,0"); WAIT(500); CHECK(g_app.wifi == 2); TWICE(); CHECK(!sim_esp && g_app.wifi == 0); WAIT(60000); CHECK(!sim_esp);
+  /* off by hand while charging: stays off, twice again or the next connection brings it back */
+  charge(); WAIT(3000); CHECK(sim_esp); TWICE(); CHECK(!sim_esp); WAIT(900000); CHECK(!sim_esp && g_app.state == STATE_CHARGING);
+  TWICE(); CHECK(sim_esp); WAIT(900000); CHECK(sim_esp); TWICE(); CHECK(!sim_esp); idle(); WAIT(5000); CHECK(!sim_esp); charge(); WAIT(3000); CHECK(sim_esp);
+  TWICE(); idle(); WAIT(130000); CHECK(!sim_esp); g_app.s.screen_off = 3;
   /* a phone and a charger bring it back, also from the sleeping chip behind a dark screen */
   discharge(); WAIT(2000); CHECK(sim_esp); idle(); WAIT(125000); CHECK(!sim_esp);
   sim_int = false; sim_asleep = true; WAIT(700000); CHECK(!sim_esp && !sim_light); sim_int = true; sim_asleep = false; charge(); WAIT(2500); CHECK(sim_esp && safe());
   /* a short charge does not cut the 10 min of S2 */
-  idle(); WAIT(1000); KEY(KEY_EVENT_S2_CLICK); charge(); WAIT(3000); idle(); WAIT(500000); CHECK(sim_esp); WAIT(110000); CHECK(!sim_esp);
+  idle(); WAIT(130000); CHECK(!sim_esp); TWICE(); charge(); WAIT(3000); idle(); WAIT(500000); CHECK(sim_esp); WAIT(110000); CHECK(!sim_esp);
   /* the chip falls asleep with the charger still marked: off after 2 min */
   charge(); WAIT(3000); CHECK(sim_esp); sim_asleep = true; WAIT(130000); CHECK(!sim_esp); sim_asleep = false;
   idle(); WAIT(130000); CHECK(!sim_esp); sim_wakeable = false; charge(); WAIT(2000);
@@ -137,6 +145,7 @@ static void charger_test(void)
   WAIT(3600000); CHECK(sim_esp && g_app.screen == SCREEN_HOME); sim_asleep = true; WAIT(900000); CHECK(sim_esp); sim_asleep = false; WAIT(2000);
   KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(g_app.s.wifi == 2 && !sim_esp && g_app.wifi == 0); shot("q-wifi-off");
   KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_CLICK); charge(); WAIT(5000); CHECK(!sim_esp && g_app.state == STATE_CHARGING);
+  TWICE(); CHECK(sim_esp); WAIT(610000); CHECK(!sim_esp); TWICE(); CHECK(sim_esp); TWICE(); CHECK(!sim_esp);      /* off in the menu: only by hand, 10 min */
   KEY(KEY_EVENT_S2_LONG); KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S2_CLICK); WAIT(500); CHECK(g_app.s.wifi == 0 && sim_esp);
   KEY(KEY_EVENT_S2_LONG); snprintf(s, sizeof s, "C,SET,%d,2", MENU_WIFI); sim_rx(s); WAIT(500); CHECK(g_app.s.wifi == 0);
   g_app.s.screen_off = (uint8_t)k; charge(); WAIT(2000);
@@ -213,7 +222,8 @@ static void log_test(void)
   /* looking at it */
   for (k = 0; k < 2; k++) {
     g_app.s.language = (uint8_t)k; while (g_app.screen != SCREEN_HISTORY) KEY(KEY_EVENT_S3_CLICK); WAIT(1000); shot(name("m-history", k));
-    KEY(KEY_EVENT_S2_CLICK); CHECK(g_app.screen == SCREEN_LOG); shot(name("n-log", k)); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); shot(name("n-log-down", k)); CHECK(g_app.log_index == 4);
+    { bool on = sim_esp; TWICE(); WAIT(600); CHECK(g_app.screen == SCREEN_HISTORY && sim_esp != on); TWICE(); WAIT(600); CHECK(g_app.screen == SCREEN_HISTORY && sim_esp == on); }
+    KEY(KEY_EVENT_S2_CLICK); WAIT(400); CHECK(g_app.screen == SCREEN_LOG); shot(name("n-log", k)); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); KEY(KEY_EVENT_S3_CLICK); shot(name("n-log-down", k)); CHECK(g_app.log_index == 4);
     KEY(KEY_EVENT_S1_CLICK); KEY(KEY_EVENT_S2_CLICK); CHECK(g_app.screen == SCREEN_RECORD); shot(name("o-discharge", k));
     while (g_app.record.type != LOG_FAULT) KEY(KEY_EVENT_S3_CLICK); shot(name("o-fault", k));
     while (g_app.log_index) { KEY(KEY_EVENT_S1_CLICK); } shot(name("o-charge", k)); KEY(KEY_EVENT_S1_CLICK); CHECK(g_app.log_index == 0 && g_app.screen == SCREEN_RECORD);
@@ -222,7 +232,7 @@ static void log_test(void)
     WAIT(300); KEY(KEY_EVENT_S2_LONG); CHECK(g_app.screen == SCREEN_HOME);
   }
   while (g_app.screen != SCREEN_HISTORY) KEY(KEY_EVENT_S3_CLICK);
-  KEY(KEY_EVENT_S2_CLICK); KEY(KEY_EVENT_S2_CLICK); g_app.s.screen_off = 0; WAIT(58000); CHECK(g_app.screen == SCREEN_RECORD); WAIT(4000); CHECK(g_app.screen == SCREEN_HOME); g_app.s.screen_off = 3;
+  KEY(KEY_EVENT_S2_CLICK); WAIT(400); KEY(KEY_EVENT_S2_CLICK); g_app.s.screen_off = 0; WAIT(58000); CHECK(g_app.screen == SCREEN_RECORD); WAIT(4000); CHECK(g_app.screen == SCREEN_HOME); g_app.s.screen_off = 3;
   /* the date */
   { static const uint32_t d[] = {1U, 951782400U + 86399U, 1798761599U, 1798761600U, 1835395200U, 2147483647U}; int m; for (m = 0; m < 6; m++) { char s[24]; g_app.record = rec(0); g_app.record.time = d[m]; g_app.screen = SCREEN_RECORD; screens_reset(); WAKE(); WAIT(600); snprintf(s, sizeof s, "p-date%d", m); shot(s); } g_app.screen = SCREEN_HOME; }
   /* from full to empty as recorded on the board: the chip switches the output off at the first touch of the limit, 11.6 V here */

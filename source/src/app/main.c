@@ -36,7 +36,8 @@
 #define LINK_SETTINGS_MS   10000U    /* and at once after a change */
 #define LINK_LOST_MS       12000U    /* the ESP reports every 5 s */
 #define WIFI_HOLD_MS       120000UL  /* nothing connected any more: time to report it */
-#define WIFI_KEY_MS        600000UL  /* after S2 and after a start: settings, updates */
+#define WIFI_KEY_MS        600000UL  /* after a double press of S2 and after a start: settings, updates */
+#define DOUBLE_MS          500U      /* between two presses of S2 */
 #define REST_CELL_MV       3300U     /* LiFePO4 at rest: about 70 % */
 #define REST_MAX_MS        86400000UL /* the board itself takes about 1 Ah a day */
 #define REST_END_SAMPLES   3U
@@ -70,6 +71,7 @@ static struct {
   uint32_t link_settings_ms;
   uint32_t link_heard_ms;
   uint32_t wifi_ms;
+  uint32_t click_ms;
   uint32_t rest_ms;
   uint32_t wifi_hold;       /* the ESP stays on that long after wifi_ms */
   int32_t rest_mams;
@@ -100,6 +102,9 @@ static struct {
   bool rested;              /* this full battery had its rest */
   bool link_settings_due;
   bool wifi_on;
+  bool wifi_used;           /* a charger or a device is connected */
+  bool wifi_muted;          /* switched off with S2: until something is connected again */
+  bool click;               /* S2 was pressed once, maybe again */
 } g;
 
 /* ---- menu data ---- */
@@ -330,6 +335,10 @@ static bool store_value(uint8_t item, int16_t value)
       gauge_set(percent);
     }
     save();
+    if (item == MENU_WIFI) {
+      g.wifi_muted = false;
+      if (value == 2) g.wifi_hold = 0U;
+    }
     if (item == MENU_BRIGHTNESS || item == MENU_ROTATION) apply_display();
   }
   if (menu_is_chip(item)) {
@@ -664,6 +673,13 @@ static bool send_settings(void)
   return link_send('P', v, MENU_WIFI);
 }
 
+/* The icon: 0 none, 1 the ESP is on, 2 Home Assistant */
+static void show_wifi(uint8_t state)
+{
+  if (g_app.wifi != state) g.dirty = true;
+  g_app.wifi = state;
+}
+
 static void link_command(const link_msg_t *c)
 {
   int16_t min;
@@ -671,9 +687,8 @@ static void link_command(const link_msg_t *c)
 
   if (strcmp(c->name, "N") == 0 && c->count >= 1U) {
     g.link_heard_ms = millis();
-    if (g_app.wifi != (uint8_t)c->arg[0]) g.dirty = true;
     if (c->count >= 3U && c->arg[2] > 0) journal_clock((uint32_t)c->arg[2], g.link_heard_ms);
-    g_app.wifi = c->arg[0] >= 0 && c->arg[0] <= 2 ? (uint8_t)c->arg[0] : 0U;
+    show_wifi(c->arg[0] == 2 ? 2U : 1U);
   } else if (strcmp(c->name, "CCHG") == 0 && c->count == 1U) {
     (void)ip2366_allow_charge(c->arg[0] != 0);
   } else if (strcmp(c->name, "CSET") == 0 && c->count == 2U) {
@@ -692,12 +707,13 @@ static void keep_wifi(uint32_t hold)
   uint32_t now = millis();
   uint32_t used = now - g.wifi_ms;
 
-  if (g_app.s.wifi == 2U) return;
   if (g.wifi_on && used < g.wifi_hold && g.wifi_hold - used >= hold) return;
   g.wifi_ms = now;
   g.wifi_hold = hold;
   if (g.wifi_on) return;
   g.wifi_on = true;
+  g.link_heard_ms = now;              /* it needs some seconds to start: show at once that the press worked */
+  show_wifi(1U);
   g.link_settings_due = true;
   board_esp_power(true);
 }
@@ -705,13 +721,23 @@ static void keep_wifi(uint32_t hold)
 static void run_wifi(void)
 {
   const sw6236_metrics_t *m = &g_app.m;
+  bool used = m->online && (input_active(m) || output_active(m));
 
-  if (g_app.s.wifi == 1U || (m->online && (input_active(m) || output_active(m)))) keep_wifi(WIFI_HOLD_MS);
-  if (!g.wifi_on || (g_app.s.wifi != 2U && millis() - g.wifi_ms < g.wifi_hold)) return;
+  if (used && !g.wifi_used) g.wifi_muted = false;
+  g.wifi_used = used;
+  if (!g.wifi_muted && (g_app.s.wifi == 1U || (used && g_app.s.wifi == 0U))) keep_wifi(WIFI_HOLD_MS);
+  if (!g.wifi_on || millis() - g.wifi_ms < g.wifi_hold) return;
   g.wifi_on = false;
-  if (g_app.wifi != 0U) g.dirty = true;
-  g_app.wifi = 0U;
+  show_wifi(0U);
   board_esp_power(false);
+}
+
+/* S2 pressed twice */
+static void toggle_wifi(void)
+{
+  g.wifi_muted = g.wifi_on;
+  if (g.wifi_on) g.wifi_hold = 0U;
+  else keep_wifi(WIFI_KEY_MS);
 }
 
 static void run_link(uint32_t now)
@@ -723,8 +749,7 @@ static void run_link(uint32_t now)
   }
   if (!g.wifi_on) return;
   if (g_app.wifi != 0U && millis() - g.link_heard_ms >= LINK_LOST_MS) {
-    g_app.wifi = 0U;
-    g.dirty = true;
+    show_wifi(0U);
   }
   if (g.link_settings_due || now - g.link_settings_ms >= LINK_SETTINGS_MS) {
     if (send_settings()) {
@@ -829,10 +854,36 @@ static void menu_key(key_event_t evt)
   }
 }
 
+/* S2 on the pages: twice for Wi-Fi, so the history opens only when no second press comes */
+static void page_click(void)
+{
+  uint32_t now = millis();
+
+  if (g.click) {
+    g.click = false;
+    toggle_wifi();
+    return;
+  }
+  g.click = true;
+  g.click_ms = now;
+  if (g_app.state == STATE_ASLEEP || g_app.state == STATE_NO_OUTPUT) start_wake(now);
+}
+
+static void run_click(void)
+{
+  if (!g.click || millis() - g.click_ms < DOUBLE_MS) return;
+  g.click = false;
+  if (g_app.screen != SCREEN_HISTORY || g_app.faults != 0U || store_log_count() == 0U) return;
+  g_app.log_index = g_app.log_top = 0U;
+  g_app.screen = SCREEN_LOG;
+  g.dirty = true;
+}
+
 static void handle_key(key_event_t evt)
 {
   if (evt == KEY_EVENT_NONE) return;
   g.dirty = true;
+  if (evt != KEY_EVENT_S2_CLICK || g_app.faults != 0U) g.click = false;
 
   if (g_app.faults != 0U) {
     /* any key closes the message, S2 also clears the latched fault; the message returns if it happens again */
@@ -846,13 +897,8 @@ static void handle_key(key_event_t evt)
     case SCREEN_DETAILS:
     case SCREEN_GRAPH:
     case SCREEN_HISTORY:
-      if (evt == KEY_EVENT_S2_CLICK) keep_wifi(WIFI_KEY_MS);
       if (evt == KEY_EVENT_S2_LONG) g_app.screen = SCREEN_MENU;
-      else if (evt == KEY_EVENT_S2_CLICK && g_app.screen == SCREEN_HISTORY && store_log_count() != 0U) {
-        g_app.log_index = g_app.log_top = 0U;
-        g_app.screen = SCREEN_LOG;
-      }
-      else if (evt == KEY_EVENT_S2_CLICK && (g_app.state == STATE_ASLEEP || g_app.state == STATE_NO_OUTPUT)) start_wake(millis());
+      else if (evt == KEY_EVENT_S2_CLICK) page_click();
       else if (evt == KEY_EVENT_S1_CLICK) g_app.screen = g_app.screen == SCREEN_HOME ? SCREEN_HISTORY : (screen_t)(g_app.screen - 1);
       else if (evt == KEY_EVENT_S3_CLICK) g_app.screen = g_app.screen == SCREEN_HISTORY ? SCREEN_HOME : (screen_t)(g_app.screen + 1);
       if (g_app.screen < SCREEN_MENU) g_app.page = g_app.screen;
@@ -971,7 +1017,7 @@ int main(void)
   apply_display();
   keys_init();
   board_uart_init();
-  keep_wifi(WIFI_KEY_MS);
+  if (g_app.s.wifi != 2U) keep_wifi(WIFI_KEY_MS);
   g_app.page = (screen_t)g_app.s.last_page;
   g_app.screen = g_app.page;
   now = millis();
@@ -1001,8 +1047,7 @@ int main(void)
 
     if (g.dark && pressed) {
       screen_on(now);
-      keep_wifi(WIFI_KEY_MS);
-      g.swallow_key = true;           /* the first press only wakes the screen and the ESP */
+      g.swallow_key = true;           /* the first press only wakes the screen */
     }
     if (g.swallow_key) {
       if (pressed) {
@@ -1013,6 +1058,7 @@ int main(void)
       }
     } else {
       if (evt != KEY_EVENT_NONE || pressed) g.activity_ms = now;
+      run_click();
       handle_key(evt);
       repeat_key(now);
     }
